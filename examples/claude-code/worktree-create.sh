@@ -159,7 +159,7 @@ if (ig.status !== 0 || inc.status !== 0) {
 }
 const igSet = new Set(ig.stdout.split("\0").filter(Boolean));
 const cands = inc.stdout.split("\0").filter((r) => r && igSet.has(r)).sort((a, b) => a.localeCompare(b));
-const realRoot = fs.realpathSync(repoRoot);
+const realRoot = fs.realpathSync.native(repoRoot);
 const realPrefix = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
 const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
 const wtStat = fs.lstatSync(wtPath);
@@ -184,7 +184,7 @@ for (const rel of cands) {
   if (!isSym && !lst.isFile()) continue;
   let realSrc = src;
   if (isSym) {
-    realSrc = fs.realpathSync(src);
+    realSrc = fs.realpathSync.native(src);
     const ok = process.platform === "win32"
       ? realSrc.toLowerCase().startsWith(realPrefix.toLowerCase())
       : realSrc.startsWith(realPrefix);

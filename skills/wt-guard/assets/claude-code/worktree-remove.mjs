@@ -38,9 +38,14 @@ function canonicalPath(p) {
   const resolved = path.resolve(p);
   let normalized = resolved;
   try {
-    normalized = fs.realpathSync(resolved);
+    // realpathSync.native expands Windows 8.3 short names (e.g. RUNNER~1) in addition to symlinks.
+    normalized = fs.realpathSync.native(resolved);
   } catch {
-    // Keep resolved path when target is already absent.
+    try {
+      normalized = fs.realpathSync(resolved);
+    } catch {
+      // Keep resolved path when target is already absent.
+    }
   }
   const trimmed = normalized.length > 1 ? normalized.replace(/[\\/]+$/, '') : normalized;
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;

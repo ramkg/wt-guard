@@ -139,7 +139,7 @@ function copyFileExclusive(srcPath, destPath, relPosix, realRootPrefix, isSource
 
   let realSrc = srcPath;
   if (isSourceSymlink) {
-    realSrc = fs.realpathSync(srcPath);
+    realSrc = fs.realpathSync.native(srcPath);
     const insideRepo =
       process.platform === 'win32'
         ? realSrc.toLowerCase().startsWith(realRootPrefix.toLowerCase())
@@ -239,7 +239,7 @@ function copyWorktreeIncludeFiles(repoRoot, worktreePath) {
     .filter((rel) => rel && ignoredSet.has(rel))
     .sort((a, b) => a.localeCompare(b));
 
-  const realRepoRoot = fs.realpathSync(repoRoot);
+  const realRepoRoot = fs.realpathSync.native(repoRoot);
   const realRootPrefix = realRepoRoot.endsWith(path.sep) ? realRepoRoot : `${realRepoRoot}${path.sep}`;
   const copied = [];
 

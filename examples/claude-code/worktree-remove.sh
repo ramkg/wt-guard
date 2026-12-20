@@ -57,7 +57,8 @@ const path = require("node:path");
 function canon(p) {
   const r = path.resolve(p);
   let norm = r;
-  try { norm = fs.realpathSync(r); } catch {}
+  try { norm = fs.realpathSync.native(r); }
+  catch { try { norm = fs.realpathSync(r); } catch {} }
   const trimmed = norm.length > 1 ? norm.replace(/[\\/]+$/, "") : norm;
   return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
 }
