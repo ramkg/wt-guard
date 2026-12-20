@@ -111,17 +111,17 @@ Install globally:
 npm install -g wt-guard
 ```
 
-## Claude Code `WorktreeCreate` hook
+## Claude Code `WorktreeCreate` and `WorktreeRemove` hooks
 
-Claude Code's `WorktreeCreate` hook passes JSON on `stdin` and requires `stdout` to contain **only** the absolute path of the newly created worktree. Because `wt-guard` is strictly a checker (it does not create worktrees), wrap `git worktree add` and redirect all `wt-guard` output to `stderr`.
+Claude Code's `WorktreeCreate` hook passes JSON on `stdin` and requires `stdout` to contain **only** the absolute path of the newly created worktree. Because `wt-guard` is strictly a checker (it does not create worktrees), wrap `git worktree add` and redirect all `wt-guard` output to `stderr`. Pair it with `WorktreeRemove` so merged `wt/<slug>` branches are cleaned up cleanly.
 
 Verified examples live in [examples/claude-code/](https://github.com/ramkg/wt-guard/tree/main/examples/claude-code):
 
-- `examples/claude-code/worktree-create.mjs` (Node.js ESM, recommended for Windows, macOS, and Linux)
-- `examples/claude-code/worktree-create.sh` (Bash wrapper for macOS, Linux, and Windows Git Bash)
+- `examples/claude-code/worktree-create.mjs` and `worktree-remove.mjs` (Node.js ESM, recommended for Windows, macOS, and Linux)
+- `examples/claude-code/worktree-create.sh` and `worktree-remove.sh` (Bash wrappers for macOS, Linux, and Windows Git Bash)
 - `examples/claude-code/settings.example.json`
 
-Add to `.claude/settings.json` (use an absolute path to the wrapper script):
+Add to `.claude/settings.json` (use absolute paths to the wrapper scripts):
 
 ```json
 {
@@ -135,6 +135,16 @@ Add to `.claude/settings.json` (use an absolute path to the wrapper script):
           }
         ]
       }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/to/examples/claude-code/worktree-remove.mjs"
+          }
+        ]
+      }
     ]
   }
 }
@@ -142,8 +152,10 @@ Add to `.claude/settings.json` (use an absolute path to the wrapper script):
 
 Hook behavior and platform notes:
 
-- By default the wrapper logs `wt-guard check` diagnostics to `stderr` and still prints the created worktree path on `stdout`. Set `WT_GUARD_STRICT=1` to roll back the new worktree and exit non-zero on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
-- On Windows, prefer `worktree-create.mjs` over `.sh`: PowerShell/cmd do not run `.sh` scripts natively, and Git Bash path conversion (`/c/...` vs `C:/...`) can vary across hook runners.
+- `worktree-create` resolves a clean base ref (`WT_GUARD_BASE` -> `origin/HEAD` -> `main` -> `master` -> `HEAD`), refuses to overwrite existing `wt/<slug>` branches, copies gitignored regular files listed in `.worktreeinclude` before running `npx --yes wt-guard@${WT_GUARD_VERSION:-0.1.3} check --base <baseRef>` to `stderr`, and prints only the created worktree path on `stdout`.
+- Copied `.env` files are checked by `wt-guard` for shared DB targets. Set `WT_GUARD_STRICT=1` to roll back both the worktree and `wt/<slug>` branch on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
+- `worktree-remove` removes clean worktrees safely (refusing to wipe dirty files), prunes metadata, and deletes merged `wt/*` branches via `git branch -d` (preserving unmerged branches with a `stderr` note).
+- On Windows, prefer `.mjs` over `.sh`: PowerShell/cmd do not run `.sh` scripts natively, and Git Bash path conversion (`/c/...` vs `C:/...`) can vary across hook runners.
 
 ## Agent Skill
 

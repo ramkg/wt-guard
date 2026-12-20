@@ -299,12 +299,29 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
       'settings.example.json',
       'worktree-create.mjs',
       'worktree-create.sh',
+      'worktree-remove.mjs',
+      'worktree-remove.sh',
     ]);
 
     for (const file of exampleFiles) {
-      const a = fs.readFileSync(path.join(exampleDir, file), 'utf8').replace(/\r\n/g, '\n');
-      const b = fs.readFileSync(path.join(skillAssetDir, file), 'utf8').replace(/\r\n/g, '\n');
-      expect(b).toBe(a);
+      const a = fs.readFileSync(path.join(exampleDir, file));
+      const b = fs.readFileSync(path.join(skillAssetDir, file));
+      expect(Buffer.compare(a, b)).toBe(0);
     }
+
+    const settings = JSON.parse(
+      fs.readFileSync(path.join(exampleDir, 'settings.example.json'), 'utf8'),
+    ) as {
+      hooks: {
+        WorktreeCreate: Array<{ hooks: Array<{ command: string }> }>;
+        WorktreeRemove: Array<{ hooks: Array<{ command: string }> }>;
+      };
+    };
+    const createCmd = settings.hooks.WorktreeCreate[0]?.hooks[0]?.command ?? '';
+    const removeCmd = settings.hooks.WorktreeRemove[0]?.hooks[0]?.command ?? '';
+    expect(createCmd).toContain('worktree-create.mjs');
+    expect(removeCmd).toContain('worktree-remove.mjs');
+    expect(fs.existsSync(path.join(exampleDir, 'worktree-create.mjs'))).toBe(true);
+    expect(fs.existsSync(path.join(exampleDir, 'worktree-remove.mjs'))).toBe(true);
   });
 });

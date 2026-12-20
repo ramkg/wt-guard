@@ -1,6 +1,6 @@
 {
   "name": "wt-guard",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Catch git worktree merge conflicts, TypeScript cross-file breakages, duplicate migrations, diverged lockfiles, colliding dev ports, and shared .env databases across parallel AI coding agents.",
   "type": "module",
   "bin": {
