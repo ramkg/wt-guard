@@ -195,32 +195,49 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function getTempDirCandidates(tempDir: string): string[] {
+  const candidates = new Set<string>();
+  const resolved = path.resolve(tempDir);
+  candidates.add(resolved);
+
+  // macOS (/var -> /private/var) and Windows 8.3 short paths can differ from what tsc prints.
+  try {
+    candidates.add(fs.realpathSync(resolved));
+  } catch {
+    // Directory may already be cleaned up in unit tests with synthetic paths.
+  }
+
+  return [...candidates].sort((a, b) => b.length - a.length);
+}
+
 export function normalizePathRelative(rawPath: string, tempDir: string): string {
-  const normalizedTemp = path.resolve(tempDir).replace(/\\/g, '/').replace(/\/+$/, '');
   const normalizedRaw = rawPath.replace(/\\/g, '/');
 
-  if (process.platform === 'win32') {
-    if (normalizedRaw.toLowerCase().startsWith(`${normalizedTemp.toLowerCase()}/`)) {
+  for (const candidate of getTempDirCandidates(tempDir)) {
+    const normalizedTemp = candidate.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (process.platform === 'win32') {
+      if (normalizedRaw.toLowerCase().startsWith(`${normalizedTemp.toLowerCase()}/`)) {
+        return normalizedRaw.slice(normalizedTemp.length + 1);
+      }
+    } else if (normalizedRaw.startsWith(`${normalizedTemp}/`)) {
       return normalizedRaw.slice(normalizedTemp.length + 1);
     }
-  } else if (normalizedRaw.startsWith(`${normalizedTemp}/`)) {
-    return normalizedRaw.slice(normalizedTemp.length + 1);
   }
 
   return normalizedRaw.replace(/^\.\//, '');
 }
 
 function stripTempDirFromMessage(message: string, tempDir: string): string {
-  const resolved = path.resolve(tempDir);
-  const variants = new Set<string>([
-    resolved,
-    resolved.replace(/\\/g, '/'),
-    `${resolved}${path.sep}`,
-    `${resolved.replace(/\\/g, '/')}/`,
-  ]);
+  const variants = new Set<string>();
+  for (const candidate of getTempDirCandidates(tempDir)) {
+    variants.add(`${candidate}${path.sep}`);
+    variants.add(`${candidate.replace(/\\/g, '/')}/`);
+    variants.add(candidate);
+    variants.add(candidate.replace(/\\/g, '/'));
+  }
 
   let out = message;
-  for (const variant of variants) {
+  for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
     if (!variant) continue;
     const flags = process.platform === 'win32' ? 'gi' : 'g';
     out = out.replace(new RegExp(escapeRegExp(variant), flags), '');
@@ -361,11 +378,16 @@ export class TscChecker {
         tsconfigAbs,
       ];
 
-      const proc = spawnSync(tscBin.command, args, {
+      const useShell = process.platform === 'win32' && tscBin.command.endsWith('.cmd');
+      const spawnArgs = useShell
+        ? args.map((arg) => (/\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg))
+        : args;
+
+      const proc = spawnSync(tscBin.command, spawnArgs, {
         cwd: tempDir,
         encoding: 'utf8',
         maxBuffer: 20 * 1024 * 1024,
-        shell: process.platform === 'win32' && tscBin.command.endsWith('.cmd'),
+        shell: useShell,
       });
 
       if (proc.error) {

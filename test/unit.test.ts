@@ -6,13 +6,15 @@ import { parseCliArgs } from '../src/cli.js';
 import {
   extractHardcodedPorts,
   extractMigrationKey,
+  parseEnvFileContent,
   redactDbUrl,
 } from '../src/collisions.js';
 import { buildMergeOrder } from '../src/graph.js';
-import { formatSarif } from '../src/reporters.js';
+import { formatSarif, PKG_VERSION } from '../src/reporters.js';
 import {
   diffNewDiagnostics,
   linkNodeModules,
+  normalizePathRelative,
   parseTscOutput,
   safeRemoveMaterializedDir,
 } from '../src/tsc.js';
@@ -243,5 +245,33 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
   it('rejects conflicting CLI output flags with UsageError', () => {
     expect(() => parseCliArgs(['check', '--json', '--sarif'])).toThrow(/cannot be used together/i);
     expect(() => parseCliArgs(['unknown-cmd'])).toThrow(/unknown command/i);
+  });
+
+  it('reads PKG_VERSION dynamically from package.json', () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve('package.json'), 'utf8'),
+    ) as { version: string };
+    expect(PKG_VERSION).toBe(pkg.version);
+  });
+
+  it('normalizes canonical realpath prefixes and handles .env inline comments', () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-guard-path-test-'));
+    try {
+      const realDir = path.join(baseDir, 'real dir with spaces');
+      fs.mkdirSync(realDir, { recursive: true });
+      const canonFile = path.join(fs.realpathSync(realDir), 'src', 'index.ts');
+      expect(normalizePathRelative(canonFile, realDir)).toBe('src/index.ts');
+    } finally {
+      fs.rmSync(baseDir, { recursive: true, force: true });
+    }
+
+    const parsed = parseEnvFileContent([
+      'DATABASE_URL=postgres://u:p@localhost:5432/app_dev # local db',
+      'REDIS_URL="redis://localhost:6379/0" # quoted',
+      "POSTGRES_URL='postgres://u:p@127.0.0.1:5432/app_dev'",
+    ].join('\n'));
+    expect(parsed.get('DATABASE_URL')).toBe('postgres://u:p@localhost:5432/app_dev');
+    expect(parsed.get('REDIS_URL')).toBe('redis://localhost:6379/0');
+    expect(parsed.get('POSTGRES_URL')).toBe('postgres://u:p@127.0.0.1:5432/app_dev');
   });
 });

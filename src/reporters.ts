@@ -1,6 +1,10 @@
+import { createRequire } from 'node:module';
 import type { CheckReport, PairMergeResult, RuntimeWarning } from './types.js';
 
-export const PKG_VERSION = '0.1.0';
+const require = createRequire(import.meta.url);
+const pkg = require('../package.json') as { version?: string };
+
+export const PKG_VERSION = pkg.version ?? '0.0.0';
 
 function formatPairSection(pair: PairMergeResult): string[] {
   const lines: string[] = [];

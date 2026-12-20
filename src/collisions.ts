@@ -236,7 +236,15 @@ export function parseEnvFileContent(content: string): Map<string, string> {
     const eqIndex = line.indexOf('=');
     if (eqIndex <= 0) continue;
     const key = line.slice(0, eqIndex).replace(/^export\s+/, '').trim();
-    const val = line.slice(eqIndex + 1).trim();
+    let val = line.slice(eqIndex + 1).trim();
+    const quote = val[0];
+    if (quote === '"' || quote === "'") {
+      const endQuote = val.indexOf(quote, 1);
+      val = endQuote > 0 ? val.slice(1, endQuote) : val.slice(1);
+    } else {
+      // Strip inline comments (`KEY=value # note`) on unquoted values.
+      val = val.replace(/\s+#.*$/, '').trim();
+    }
     if (key && val) {
       values.set(key, val);
     }

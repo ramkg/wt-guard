@@ -2,80 +2,156 @@
 
 [![CI](https://github.com/ramkg/wt-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ramkg/wt-guard/actions/workflows/ci.yml)
 
-When you run parallel AI coding agents (Claude Code, Codex, Gemini CLI, Cursor) in separate git worktrees, branches often pass `tsc` alone and merge cleanly in Git while breaking the combined build or colliding on migrations, ports, and `.env` databases. `wt-guard` checks the merge in a temp directory before you touch `main` — no LLM API keys, no background daemon.
+Git worktrees isolate files, not combined TypeScript builds or shared local runtime state. When parallel coding agents (Claude Code, Codex, Gemini CLI, Cursor) work in separate worktrees, `wt-guard` checks pairwise merges in a temporary directory and flags git conflicts, new `tsc` errors, duplicate migration prefixes, colliding hardcoded dev ports, diverged lockfiles, and shared `.env` database targets before you touch `main`.
 
-## Quick start
+## First run
+
+Check active worktrees in your repository:
 
 ```bash
-npx wt-guard demo
 npx wt-guard check
 ```
 
-`demo` creates a temporary git repo in `os.tmpdir()` with two conflicting agent worktrees and prints a real report without touching your directory. `check` auto-discovers active git worktrees (or pass `--branches feat/a,feat/b,feat/c`).
+Try it without touching your repo (runs against an isolated temp repo in `os.tmpdir()`):
 
-## Why git merge is not enough
+```bash
+npx wt-guard demo
+```
 
-Two agents edit disjoint files. Both branches pass `tsc` independently and `git merge` reports zero conflicts, yet the combined tree fails to compile.
-
-![Clean git merge with broken TypeScript build](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/clean-merge-broken-build.jpg)
-
-Parallel worktrees also collide outside the compiler: duplicate migration prefixes, identical hardcoded dev ports, diverged lockfiles, and `.env` files pointing at the same local database.
-
-![Shared runtime and repository collisions across parallel worktrees](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/runtime-collisions.jpg)
-
-## Real demo output
-
-Captured from `node dist/cli.js demo`:
+Real output captured from `wt-guard check` against two green worktrees with disjoint edits:
 
 ```text
 wt-guard: checked 2 branches against main (1 pair)
 
-PAIR agent/invoice-summary <-> agent/rename-billing
+PAIR feat/invoice-summary <-> feat/rename-billing
   git merge: clean
   tsc check: 2 new errors
     TS2305 src/invoices.ts:1:10 - Module '"./billing.js"' has no exported member 'formatInvoiceTotal'.
     TS2305 src/invoices.ts:1:35 - Module '"./billing.js"' has no exported member 'InvoiceTotal'.
 
 WARNINGS (3)
-  [migration-collision] migration prefix 20260501100000 in prisma/migrations added by multiple branches (agent/invoice-summary, agent/rename-billing) [prisma/migrations/20260501100000_invoice_summary/migration.sql, prisma/migrations/20260501100000_rename_billing/migration.sql]
-  [port-collision] hardcoded dev port 4000 configured across multiple branches (agent/invoice-summary, agent/rename-billing) [src/billing-dev.ts, src/invoices-dev.ts]
-  [env-db-collision] DATABASE_URL points to the same target (postgres://localhost:5432/app_dev) across worktrees (agent/invoice-summary, agent/rename-billing) [.env]
+  [migration-collision] migration prefix 20260501100000 in prisma/migrations added by multiple branches (feat/invoice-summary, feat/rename-billing) [prisma/migrations/20260501100000_billing/migration.sql, prisma/migrations/20260501100000_invoices/migration.sql]
+  [port-collision] hardcoded dev port 4000 configured across multiple branches (feat/invoice-summary, feat/rename-billing) [src/dev-billing.ts, src/dev-invoices.ts]
+  [env-db-collision] DATABASE_URL points to the same target (postgres://localhost:5432/app_dev) across worktrees (feat/invoice-summary, feat/rename-billing) [.env]
 
 MERGE ORDER
-  suggested: agent/invoice-summary -> agent/rename-billing
-  parallel batches: batch 1: [agent/invoice-summary]; batch 2: [agent/rename-billing]
-  serialize: agent/invoice-summary <-> agent/rename-billing (tsc semantic error (2 new))
+  suggested: feat/invoice-summary -> feat/rename-billing
+  parallel batches: batch 1: [feat/invoice-summary]; batch 2: [feat/rename-billing]
+  serialize: feat/invoice-summary <-> feat/rename-billing (tsc semantic error (2 new))
 
 RESULT: FAIL (0 git conflicts, 1 semantic error pair, 3 warnings)
 ```
 
-## How it works
+## What it checks
 
-`wt-guard` uses `git merge-tree --write-tree` and a disposable `GIT_INDEX_FILE` so `HEAD`, `.git/index`, and active worktrees are never modified. Matching `node_modules` directories are linked safely (NTFS junction on Windows, symlink on Linux/macOS) and unlinked before cleanup. `.env` credentials, usernames, and query tokens are stripped or hashed before output.
+- **Speculative git merge (`git merge-tree --write-tree`)**: detects textual conflicts and unrelated histories pairwise without modifying `HEAD`, `.git/index`, or any working tree.
+- **Cross-file TypeScript breakages (`tsc --noEmit`)**: materializes each clean merged tree via a temporary `GIT_INDEX_FILE`, diffs diagnostics against memoized per-branch baselines, and reports only errors introduced by combining the branches.
+- **Migration sequence/timestamp collisions**: detects matching numeric prefixes added across branches under `prisma/migrations`, `supabase/migrations`, `drizzle`, or `migrations`.
+- **Lockfile divergence**: compares `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, and `bun.lockb` across branches (and skips `node_modules` reuse when lockfiles diverge).
+- **Hardcoded dev port collisions**: scans changed code/config files (excluding tests, fixtures, `dist`, and `node_modules`) for matching `.listen(N)`, `PORT=N`, or `port: N` values.
+- **Shared `.env` database targets**: checks `.env`, `.env.local`, and `.env.development` across local worktrees for matching `DATABASE_URL`, `POSTGRES_URL`, `REDIS_URL`, or `PGHOST`+`PGDATABASE`. Credentials, usernames, and query tokens are stripped or hashed before output.
+- **Deterministic merge-order plan**: builds a pairwise conflict graph so clean branches can merge in parallel batches while colliding pairs are serialized.
+
+![Clean git merge with broken TypeScript build](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/clean-merge-broken-build.jpg)
+
+![Shared runtime and repository collisions across parallel worktrees](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/runtime-collisions.jpg)
 
 ![How wt-guard check works non-destructively](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/how-it-works.jpg)
 
-## Merge order plan
-
-For N branches, `wt-guard` builds a pairwise conflict graph so you can merge clean branches in parallel first and serialize only the pairs that collide.
-
 ![N-way merge-order plan for parallel coding agents](https://raw.githubusercontent.com/ramkg/wt-guard/main/docs/images/merge-order-plan.jpg)
 
-## Flags and exit codes
+## Current limitations
+
+- Requires Git >= 2.38 (`git merge-tree --write-tree`) and Node >= 20.
+- Semantic type checking supports TypeScript only (`tsconfig.json` by default, or pass `--tsconfig <path>`).
+- Does not parse `docker-compose.yml`, probe live OS listening sockets, or run project test suites.
+- Skips `tsc` for pairs whose lockfiles diverge rather than running `npm install` inside temp dirs.
+- Port and `.env` checks use line/regex heuristics, not full AST or runtime evaluation.
+- `git merge-tree --write-tree` creates unreachable tree objects in `.git/objects` that `git gc` cleans up later.
+
+## CLI flags and exit codes
 
 | Flag | Description |
 | --- | --- |
-| `--branches <a,b,c>` | Check explicit branches/refs instead of active worktrees |
-| `--base <ref>` | Base branch or ref (defaults to `origin/HEAD`, `main`, `master`, or `HEAD`) |
+| `--branches <a,b,c>` | Comma-separated branches/refs instead of active worktree discovery |
+| `--base <ref>` | Base branch/ref (defaults to `origin/HEAD`, `main`, `master`, or `HEAD`) |
 | `--tsconfig <path>` | Relative path to `tsconfig.json` (default: `tsconfig.json`) |
 | `--no-tsc` | Skip the TypeScript semantic merge check |
-| `--strict` | Exit `1` on runtime warnings as well as conflicts and TS errors |
-| `--json` | Emit stable JSON (`schemaVersion`, `base`, `pairs`, `runtimeWarnings`, `mergeOrder`, `summary`) |
+| `--strict` | Exit `1` on runtime warnings too (default: warnings pass) |
+| `--json` | Emit machine-readable JSON (`schemaVersion`, `base`, `pairs`, `runtimeWarnings`, `mergeOrder`, `summary`) |
 | `--sarif` | Emit SARIF 2.1.0 for GitHub Code Scanning |
 | `--keep-temp` | Keep temporary materialized/demo directories for inspection |
-| `--fail-on-demo` | In `demo` mode, exit `1` on expected demo conflicts instead of `0` |
+| `--fail-on-demo` | In `demo` mode, exit with the report status (`1`) instead of `0` |
+| `-v, --version` | Print version |
+| `-h, --help` | Print help |
 
-Exit codes: `0` clean (warnings pass unless `--strict`), `1` conflict / new TS error / strict warning, `2` usage or environment error (not a git repo, Git < 2.38, invalid ref).
+Exit codes:
+
+- `0`: Clean (warnings pass unless `--strict`), or `demo` completed without `--fail-on-demo`.
+- `1`: Git merge conflict, new TypeScript semantic error, or runtime warning under `--strict`.
+- `2`: Usage or environment error (not a git repo, Git < 2.38, invalid ref, bad flag).
+
+## Install
+
+Run on demand:
+
+```bash
+npx wt-guard check
+```
+
+Add as a devDependency:
+
+```bash
+npm install -D wt-guard
+```
+
+Install globally:
+
+```bash
+npm install -g wt-guard
+```
+
+## Claude Code `WorktreeCreate` hook
+
+Claude Code's `WorktreeCreate` hook passes JSON on `stdin` and requires `stdout` to contain **only** the absolute path of the newly created worktree. Because `wt-guard` is strictly a checker (it does not create worktrees), wrap `git worktree add` and redirect all `wt-guard` output to `stderr`.
+
+Verified examples live in [examples/claude-code/](https://github.com/ramkg/wt-guard/tree/main/examples/claude-code):
+
+- `examples/claude-code/worktree-create.mjs` (Node.js ESM, recommended for Windows, macOS, and Linux)
+- `examples/claude-code/worktree-create.sh` (Bash wrapper for macOS, Linux, and Windows Git Bash)
+- `examples/claude-code/settings.example.json`
+
+Add to `.claude/settings.json` (use an absolute path to the wrapper script):
+
+```json
+{
+  "hooks": {
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/to/examples/claude-code/worktree-create.mjs"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Hook behavior and platform notes:
+
+- By default the wrapper logs `wt-guard check` diagnostics to `stderr` and still prints the created worktree path on `stdout`. Set `WT_GUARD_STRICT=1` to roll back the new worktree and exit non-zero on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
+- On Windows, prefer `worktree-create.mjs` over `.sh`: PowerShell/cmd do not run `.sh` scripts natively, and Git Bash path conversion (`/c/...` vs `C:/...`) can vary across hook runners.
+
+## Agent Skill
+
+Install the bundled Agent Skill (`skills/wt-guard/SKILL.md`) so coding agents run `wt-guard` before starting dev servers, running migrations, or merging worktrees:
+
+```bash
+npx skills add ramkg/wt-guard
+```
 
 ## GitHub Actions (SARIF)
 
@@ -88,14 +164,6 @@ Exit codes: `0` clean (warnings pass unless `--strict`), `1` conflict / new TS e
     node-version: 22
 - run: npx wt-guard check --branches "feat/billing,feat/invoices" --sarif > wt-guard.sarif
 ```
-
-## Limits
-
-- Requires Git >= 2.38 (`git merge-tree --write-tree`) and Node >= 20.
-- Semantic checking supports TypeScript only in v0.1 (`tsconfig.json`, or pass `--tsconfig`).
-- `git merge-tree --write-tree` leaves unreachable tree objects in `.git/objects` until `git gc` cleans them up.
-- Skips `tsc` when lockfiles diverge rather than installing packages or emitting false missing-module errors.
-- Port and `.env` checks use line/regex heuristics, not runtime execution.
 
 ## Author
 
