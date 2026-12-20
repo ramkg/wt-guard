@@ -4,7 +4,7 @@
   "description": "Speculative N-way merge, TypeScript semantic check, and runtime collision gate for git worktrees.",
   "type": "module",
   "bin": {
-    "wt-guard": "./dist/cli.js"
+    "wt-guard": "dist/cli.js"
   },
   "files": [
     "dist",
