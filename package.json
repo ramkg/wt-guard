@@ -1,7 +1,7 @@
 {
   "name": "wt-guard",
   "version": "0.1.0",
-  "description": "Speculative N-way merge, TypeScript semantic check, and runtime collision gate for git worktrees.",
+  "description": "Speculative git merge-tree, TypeScript semantic check, and runtime collision gate for parallel AI coding agent worktrees (Claude Code, Codex, Gemini CLI).",
   "type": "module",
   "bin": {
     "wt-guard": "dist/cli.js"
@@ -31,13 +31,21 @@
     "url": "https://github.com/ramkg/wt-guard/issues"
   },
   "keywords": [
-    "git",
     "git-worktree",
+    "git",
+    "merge-tree",
     "typescript",
+    "tsc",
     "cli",
-    "merge",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "cursor",
+    "ai-agents",
+    "coding-agents",
+    "merge-conflict",
     "static-analysis",
-    "ai-agents"
+    "sarif"
   ],
   "dependencies": {
     "typescript": "^5.9.3"
