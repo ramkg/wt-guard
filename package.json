@@ -1,0 +1,52 @@
+{
+  "name": "wt-guard",
+  "version": "0.1.0",
+  "description": "Speculative N-way merge, TypeScript semantic check, and runtime collision gate for git worktrees.",
+  "type": "module",
+  "bin": {
+    "wt-guard": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "author": "Ramkumar Gupta",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ramkg/wt-guard.git"
+  },
+  "homepage": "https://github.com/ramkg/wt-guard#readme",
+  "bugs": {
+    "url": "https://github.com/ramkg/wt-guard/issues"
+  },
+  "keywords": [
+    "git",
+    "git-worktree",
+    "typescript",
+    "cli",
+    "merge",
+    "static-analysis",
+    "ai-agents"
+  ],
+  "dependencies": {
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "vitest": "^5.1.2"
+  },
+  "dependencyNotes": {
+    "typescript": "Single runtime dependency used only as a fallback compiler (e.g. for `npx wt-guard demo` or repos without local tsc); target repo local typescript is always preferred first."
+  }
+}
