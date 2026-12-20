@@ -1,7 +1,7 @@
 {
   "name": "wt-guard",
-  "version": "0.1.1",
-  "description": "Catch git worktree merge conflicts, TypeScript cross-file breakages, duplicate migrations, colliding dev ports, and shared .env databases across parallel AI coding agents.",
+  "version": "0.1.2",
+  "description": "Catch git worktree merge conflicts, TypeScript cross-file breakages, duplicate migrations, diverged lockfiles, colliding dev ports, and shared .env databases across parallel AI coding agents.",
   "type": "module",
   "bin": {
     "wt-guard": "dist/cli.js"
@@ -10,7 +10,8 @@
     "dist",
     "README.md",
     "LICENSE",
-    "skills/wt-guard/SKILL.md"
+    "skills/wt-guard/SKILL.md",
+    "skills/wt-guard/assets"
   ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(f=>f.rmSync('dist',{recursive:true,force:true}))\"",

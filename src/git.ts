@@ -25,9 +25,17 @@ export function runGit(
   if (res.error) {
     const code = (res.error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
-      throw new EnvironmentError('git executable not found on PATH.');
+      throw new EnvironmentError(
+        'git executable not found on PATH.',
+        'git_not_found',
+        "Install Git >= 2.38 and ensure 'git' is on PATH.",
+      );
     }
-    throw new EnvironmentError(`failed to execute git: ${res.error.message}`);
+    throw new EnvironmentError(
+      `failed to execute git: ${res.error.message}`,
+      'git_error',
+      "Verify your git installation and retry 'npx --yes wt-guard check'.",
+    );
   }
 
   return {
@@ -67,16 +75,26 @@ export function assertGitVersion(cwd: string = process.cwd()): { major: number; 
   try {
     out = execFileSync('git', ['--version'], { cwd, encoding: 'utf8' });
   } catch {
-    throw new EnvironmentError('git executable not found on PATH.');
+    throw new EnvironmentError(
+      'git executable not found on PATH.',
+      'git_not_found',
+      "Install Git >= 2.38 and ensure 'git' is on PATH.",
+    );
   }
 
   const parsed = parseGitVersion(out);
   if (!parsed) {
-    throw new EnvironmentError(`unable to parse git version from: ${out.trim()}`);
+    throw new EnvironmentError(
+      `unable to parse git version from: ${out.trim()}`,
+      'git_version_unsupported',
+      'Upgrade Git to >= 2.38 and verify `git --version` output.',
+    );
   }
   if (parsed.major < 2 || (parsed.major === 2 && parsed.minor < 38)) {
     throw new EnvironmentError(
       `git >= 2.38 is required for merge-tree --write-tree (found ${parsed.major}.${parsed.minor}).`,
+      'git_version_unsupported',
+      'Upgrade Git to >= 2.38 (required for git merge-tree --write-tree).',
     );
   }
   return parsed;
@@ -85,7 +103,11 @@ export function assertGitVersion(cwd: string = process.cwd()): { major: number; 
 export function getRepoRoot(cwd: string): string {
   const res = runGit(['rev-parse', '--show-toplevel'], cwd);
   if (res.status !== 0) {
-    throw new EnvironmentError(`not inside a git repository: ${cwd}`);
+    throw new EnvironmentError(
+      `not inside a git repository: ${cwd}`,
+      'not_a_git_repo',
+      "Run wt-guard inside a git repository or try 'npx --yes wt-guard demo'.",
+    );
   }
   return path.resolve(res.stdout.trim());
 }
@@ -136,11 +158,16 @@ export function refExists(repoRoot: string, ref: string): boolean {
 }
 
 export function resolveCommit(repoRoot: string, ref: string): string {
-  return runGitOrThrow(
-    ['rev-parse', '--verify', `${ref}^{commit}`],
-    repoRoot,
-    `invalid git ref "${ref}"`,
-  ).trim();
+  const res = runGit(['rev-parse', '--verify', `${ref}^{commit}`], repoRoot);
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout).trim();
+    throw new EnvironmentError(
+      `invalid git ref "${ref}": ${detail}`,
+      'invalid_ref',
+      "Verify branch/ref names with 'git branch -a' or pass --base <ref>.",
+    );
+  }
+  return res.stdout.trim();
 }
 
 export function resolveTreeOid(repoRoot: string, ref: string): string {

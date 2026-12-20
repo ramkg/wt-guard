@@ -176,9 +176,12 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
     expect(order1).toEqual(order2);
     expect(order1.suggestedOrder).toEqual(['feat/c', 'feat/a', 'feat/b']);
     expect(order1.parallelGroups).toEqual([['feat/a', 'feat/c'], ['feat/b']]);
-    expect(order1.conflictingPairs).toEqual([
-      { left: 'feat/a', right: 'feat/b', reason: 'git conflict (1 file)' },
-    ]);
+    expect(order1.orderingRationale).toMatch(/ascending conflict count/i);
+    expect(order1.conflictingPairs).toHaveLength(1);
+    expect(order1.conflictingPairs[0]?.left).toBe('feat/a');
+    expect(order1.conflictingPairs[0]?.right).toBe('feat/b');
+    expect(order1.conflictingPairs[0]?.reason).toBe('git conflict (1 file)');
+    expect(order1.conflictingPairs[0]?.remediation).toContain('src/shared.ts');
   });
 
   it('produces valid minimal SARIF 2.1.0 JSON', () => {
@@ -215,8 +218,16 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
       runtimeWarnings: [],
       mergeOrder: {
         parallelGroups: [['feat/a'], ['feat/b']],
-        conflictingPairs: [{ left: 'feat/a', right: 'feat/b', reason: 'tsc semantic error (1 new)' }],
+        conflictingPairs: [
+          {
+            left: 'feat/a',
+            right: 'feat/b',
+            reason: 'tsc semantic error (1 new)',
+            remediation: 'Merge one branch first, rebase the other, and fix TypeScript diagnostics.',
+          },
+        ],
         suggestedOrder: ['feat/a', 'feat/b'],
+        orderingRationale: 'Ordered by ascending conflict count with alphabetical tie-breaking.',
       },
       summary: {
         totalTargets: 2,
@@ -267,11 +278,33 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
 
     const parsed = parseEnvFileContent([
       'DATABASE_URL=postgres://u:p@localhost:5432/app_dev # local db',
+      'RAW_HASH_URL=postgres://u:pa#ss@localhost:5432/app_dev',
       'REDIS_URL="redis://localhost:6379/0" # quoted',
       "POSTGRES_URL='postgres://u:p@127.0.0.1:5432/app_dev'",
     ].join('\n'));
     expect(parsed.get('DATABASE_URL')).toBe('postgres://u:p@localhost:5432/app_dev');
+    expect(parsed.get('RAW_HASH_URL')).toBe('postgres://u:pa#ss@localhost:5432/app_dev');
     expect(parsed.get('REDIS_URL')).toBe('redis://localhost:6379/0');
     expect(parsed.get('POSTGRES_URL')).toBe('postgres://u:p@127.0.0.1:5432/app_dev');
+  });
+
+  it('keeps examples/claude-code and skills/wt-guard/assets/claude-code in exact parity', () => {
+    const exampleDir = path.resolve('examples', 'claude-code');
+    const skillAssetDir = path.resolve('skills', 'wt-guard', 'assets', 'claude-code');
+    const exampleFiles = fs.readdirSync(exampleDir).sort();
+    const skillFiles = fs.readdirSync(skillAssetDir).sort();
+
+    expect(skillFiles).toEqual(exampleFiles);
+    expect(skillFiles).toEqual([
+      'settings.example.json',
+      'worktree-create.mjs',
+      'worktree-create.sh',
+    ]);
+
+    for (const file of exampleFiles) {
+      const a = fs.readFileSync(path.join(exampleDir, file), 'utf8').replace(/\r\n/g, '\n');
+      const b = fs.readFileSync(path.join(skillAssetDir, file), 'utf8').replace(/\r\n/g, '\n');
+      expect(b).toBe(a);
+    }
   });
 });

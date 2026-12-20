@@ -274,7 +274,7 @@ describe('wt-guard integration tests', () => {
     expect(kinds).toEqual(['env-db-collision', 'migration-collision', 'port-collision']);
   });
 
-  it('runs demo command end-to-end and supports --fail-on-demo', () => {
+  it('runs demo command end-to-end and supports --fail-on-demo and structured JSON metadata', () => {
     const defaultDemo = runCli(['demo']);
     expect(defaultDemo.exitCode).toBe(0);
     expect(defaultDemo.stdout).toContain('TS2305');
@@ -283,20 +283,95 @@ describe('wt-guard integration tests', () => {
     expect(defaultDemo.stdout).toContain('env-db-collision');
     expect(defaultDemo.stdout).not.toContain('demo_secret_pass');
 
+    const jsonDemo = runCli(['demo', '--no-tsc', '--json']);
+    expect(jsonDemo.exitCode).toBe(0);
+    expect(jsonDemo.stderr).toBe('');
+    const parsed = JSON.parse(jsonDemo.stdout) as {
+      notes: string[];
+      runtimeWarnings: Array<{
+        kind: string;
+        locations: Array<{ ref: string; file: string }>;
+        remediation: string;
+      }>;
+      mergeOrder: { orderingRationale: string };
+      summary: { exitCode: number };
+    };
+    expect(parsed.notes.some((n) => n.includes('--fail-on-demo') && n.includes('summary.exitCode'))).toBe(true);
+    expect(parsed.mergeOrder.orderingRationale.length).toBeGreaterThan(10);
+
+    const portWarn = parsed.runtimeWarnings.find((w) => w.kind === 'port-collision');
+    expect(portWarn?.locations).toEqual([
+      { ref: 'agent/invoice-summary', file: 'src/invoices-dev.ts' },
+      { ref: 'agent/rename-billing', file: 'src/billing-dev.ts' },
+    ]);
+    expect(portWarn?.remediation.length).toBeGreaterThan(10);
+
+    const migWarn = parsed.runtimeWarnings.find((w) => w.kind === 'migration-collision');
+    expect(migWarn?.locations).toEqual([
+      {
+        ref: 'agent/invoice-summary',
+        file: 'prisma/migrations/20260501100000_invoice_summary/migration.sql',
+      },
+      {
+        ref: 'agent/rename-billing',
+        file: 'prisma/migrations/20260501100000_rename_billing/migration.sql',
+      },
+    ]);
+    expect(migWarn?.remediation.length).toBeGreaterThan(10);
+
+    const envWarn = parsed.runtimeWarnings.find((w) => w.kind === 'env-db-collision');
+    expect(envWarn?.locations).toEqual([
+      { ref: 'agent/invoice-summary', file: '.env' },
+      { ref: 'agent/rename-billing', file: '.env' },
+    ]);
+    expect(envWarn?.remediation.length).toBeGreaterThan(10);
+
     const failDemo = runCli(['demo', '--no-tsc', '--strict', '--fail-on-demo']);
     expect(failDemo.exitCode).toBe(1);
     expect(failDemo.stdout).toContain('RESULT: FAIL');
   });
 
-  it('exits with code 2 outside a git repository or on invalid refs', () => {
+  it('exits with code 2 outside a git repository, on invalid refs, and emits JSON errors when --json is set', () => {
     const nonGit = createTempDir('wt-guard-nogit-');
     const res = runCli(['check'], nonGit);
     expect(res.exitCode).toBe(2);
+    expect(res.stdout).toBe('');
     expect(res.stderr).toMatch(/not inside a git repository/i);
+
+    const nonGitJson = runCli(['check', '--json'], nonGit);
+    expect(nonGitJson.exitCode).toBe(2);
+    expect(nonGitJson.stderr).toBe('');
+    const nonGitErr = JSON.parse(nonGitJson.stdout) as {
+      schemaVersion: string;
+      error: { code: string; message: string; hint: string };
+    };
+    expect(nonGitErr.schemaVersion).toBe('1.0.0');
+    expect(nonGitErr.error.code).toBe('not_a_git_repo');
+    expect(nonGitErr.error.hint).toContain('wt-guard');
+
+    const extraArgJson = runCli(['demo', '--json', 'extra-arg']);
+    expect(extraArgJson.exitCode).toBe(2);
+    expect(extraArgJson.stderr).toBe('');
+    const extraErr = JSON.parse(extraArgJson.stdout) as {
+      schemaVersion: string;
+      error: { code: string; message: string; hint: string };
+    };
+    expect(extraErr.schemaVersion).toBe('1.0.0');
+    expect(extraErr.error.code).toBe('invalid_args');
+    expect(extraErr.error.message).toContain('extra-arg');
+    expect(extraErr.error.hint.length).toBeGreaterThan(5);
 
     const repoDir = initTsRepo();
     const badRef = runCli(['check', '--branches', 'nonexistent-a,nonexistent-b'], repoDir);
     expect(badRef.exitCode).toBe(2);
     expect(badRef.stderr).toMatch(/invalid git ref/i);
+
+    const badRefJson = runCli(['check', '--json', '--branches', 'nonexistent-a,nonexistent-b'], repoDir);
+    expect(badRefJson.exitCode).toBe(2);
+    expect(badRefJson.stderr).toBe('');
+    const badRefErr = JSON.parse(badRefJson.stdout) as {
+      error: { code: string; message: string; hint: string };
+    };
+    expect(badRefErr.error.code).toBe('invalid_ref');
   });
 });

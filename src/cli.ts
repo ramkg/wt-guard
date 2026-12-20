@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { runDemo } from './demo.js';
 import { runCheck } from './merge.js';
-import { formatJson, formatSarif, formatTerminal, PKG_VERSION } from './reporters.js';
+import { formatJson, formatJsonError, formatSarif, formatTerminal, PKG_VERSION } from './reporters.js';
 import { type CliOptions, EnvironmentError, UsageError } from './types.js';
 
 export function getHelpText(): string {
@@ -90,7 +90,11 @@ export function parseCliArgs(argv: string[], cwd: string = process.cwd()): CliOp
   }
 
   if (values.json && values.sarif) {
-    throw new UsageError('--json and --sarif cannot be used together.');
+    throw new UsageError(
+      '--json and --sarif cannot be used together.',
+      'conflicting_flags',
+      'Pass either --json or --sarif, not both.',
+    );
   }
 
   const rawCommand = positionals[0];
@@ -108,11 +112,19 @@ export function parseCliArgs(argv: string[], cwd: string = process.cwd()): CliOp
   }
 
   if (rawCommand !== 'check' && rawCommand !== 'demo') {
-    throw new UsageError(`unknown command "${rawCommand}". Expected "check" or "demo".`);
+    throw new UsageError(
+      `unknown command "${rawCommand}". Expected "check" or "demo".`,
+      'unknown_command',
+      "Run 'npx --yes wt-guard check' or 'npx --yes wt-guard demo' (see --help).",
+    );
   }
 
   if (positionals.length > 1) {
-    throw new UsageError(`unexpected positional argument "${positionals[1]}".`);
+    throw new UsageError(
+      `unexpected positional argument "${positionals[1]}".`,
+      'invalid_args',
+      `Remove extra positional argument "${positionals[1]}" or run 'npx --yes wt-guard --help'.`,
+    );
   }
 
   const branches = values.branches
@@ -123,7 +135,11 @@ export function parseCliArgs(argv: string[], cwd: string = process.cwd()): CliOp
     : undefined;
 
   if (values.branches !== undefined && (!branches || branches.length < 2)) {
-    throw new UsageError('--branches requires at least two comma-separated branch names.');
+    throw new UsageError(
+      '--branches requires at least two comma-separated branch names.',
+      'invalid_args',
+      "Pass at least two branches, e.g. 'npx --yes wt-guard check --branches feat/a,feat/b'.",
+    );
   }
 
   return {
@@ -146,6 +162,9 @@ export function runCli(argv: string[], cwd: string = process.cwd()): {
   stdout: string;
   stderr: string;
 } {
+  // Detect --json before parseArgs so exit-2 parse/env errors still emit valid JSON on stdout.
+  const wantsJson = argv.includes('--json') && !argv.includes('--sarif');
+
   try {
     const opts = parseCliArgs(argv, cwd);
 
@@ -201,6 +220,13 @@ export function runCli(argv: string[], cwd: string = process.cwd()): {
     };
   } catch (err) {
     if (err instanceof UsageError || err instanceof EnvironmentError) {
+      if (wantsJson) {
+        return {
+          exitCode: err.exitCode,
+          stdout: `${formatJsonError(err.code, err.message, err.hint)}\n`,
+          stderr: '',
+        };
+      }
       return {
         exitCode: err.exitCode,
         stdout: '',
@@ -208,6 +234,13 @@ export function runCli(argv: string[], cwd: string = process.cwd()): {
       };
     }
     const msg = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      return {
+        exitCode: 2,
+        stdout: `${formatJsonError('unexpected_error', msg, "Run 'npx --yes wt-guard --help' to verify usage.")}\n`,
+        stderr: '',
+      };
+    }
     return {
       exitCode: 2,
       stdout: '',

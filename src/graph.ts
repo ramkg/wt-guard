@@ -22,7 +22,15 @@ export function buildMergeOrder(
         ? `git conflict (${pair.conflictingFiles.length} file${pair.conflictingFiles.length === 1 ? '' : 's'})`
         : `tsc semantic error (${pair.newDiagnostics.length} new)`;
 
-    conflictingPairs.push({ left: pair.left, right: pair.right, reason });
+    const remediation = pair.unrelatedHistories
+      ? 'Verify both branches share a common git history or pass an explicit --base ref.'
+      : pair.gitConflict
+        ? pair.conflictingFiles.length > 0
+          ? `Merge ${pair.left} first, then rebase ${pair.right} and resolve conflicts in ${pair.conflictingFiles.join(', ')}.`
+          : `Merge ${pair.left} first, then rebase ${pair.right} and resolve merge conflicts.`
+        : `Merge one branch first, rebase the other onto the updated base, and fix the ${pair.newDiagnostics.length} new TypeScript error${pair.newDiagnostics.length === 1 ? '' : 's'}.`;
+
+    conflictingPairs.push({ left: pair.left, right: pair.right, reason, remediation });
   }
 
   conflictingPairs.sort((a, b) => {
@@ -61,9 +69,17 @@ export function buildMergeOrder(
     group.sort((a, b) => a.localeCompare(b));
   }
 
+  const orderingRationale =
+    sortedNames.length < 2
+      ? 'Fewer than 2 branches were checked; no merge ordering is required.'
+      : conflictingPairs.length === 0
+        ? 'All checked branches are pairwise conflict-free and can merge in parallel.'
+        : 'Ordered by ascending conflict count with alphabetical tie-breaking; clean branches precede colliding pairs, and symmetric conflict order is deterministic rather than a hard dependency.';
+
   return {
     parallelGroups,
     conflictingPairs,
     suggestedOrder,
+    orderingRationale,
   };
 }

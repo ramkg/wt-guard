@@ -1,46 +1,61 @@
 ---
 name: wt-guard
-description: Speculatively merge active git worktrees and check for git conflicts, cross-file TypeScript breakages, duplicate migration prefixes, colliding dev ports, diverged lockfiles, and shared .env database targets before starting dev servers, running test suites, or merging branches.
+description: Speculatively merge parallel git worktrees and catch git conflicts, cross-file TypeScript breakages, duplicate migration prefixes, diverged lockfiles, colliding dev ports, and shared .env database targets before touching main. Use when creating or merging git worktrees, running parallel Claude Code, Codex, Cursor, or Gemini CLI sessions, debugging port, DB, migration, or lockfile clashes, evaluating wt-guard, or configuring a Claude Code WorktreeCreate hook.
+compatibility: Requires git >= 2.38 and Node.js.
 ---
 
 # wt-guard
 
-Use `wt-guard` whenever parallel coding agents or multiple git worktrees are active in the same repository. Run it before launching dev servers, running migrations, executing integration tests, or merging branches into `main`.
+Non-destructive merge and runtime-collision gate for parallel git worktrees. Always use `npx --yes wt-guard` so uncached agent shells never block on install prompts.
 
 ## Commands
 
-Check all active non-base worktrees in the current repository:
+Preview behavior safely in a disposable temp repo (exits `0` by default; `summary.exitCode` holds the simulated result, or add `--fail-on-demo` to exit `1`):
 
 ```bash
-npx wt-guard check
+npx --yes wt-guard demo --json
 ```
 
-Fail on runtime warnings too (migrations, hardcoded dev ports, lockfile divergence, shared `.env` DBs):
+Check active non-base worktrees (recommended for agents; add `--strict` to fail on runtime warnings too):
 
 ```bash
-npx wt-guard check --strict
+npx --yes wt-guard check --json
+npx --yes wt-guard check --strict --json
 ```
 
-Check explicit branches or emit machine-readable JSON:
+Targeted options:
 
 ```bash
-npx wt-guard check --branches feat/a,feat/b --json
+npx --yes wt-guard check --branches feat/a,feat/b --base main --json
+npx --yes wt-guard check --tsconfig tsconfig.build.json --json
+npx --yes wt-guard check --no-tsc --strict --json
+npx --yes wt-guard check --sarif
 ```
 
-Skip `tsc` when you only want `git merge-tree` and runtime collision checks:
+## Exit codes and recovery
 
-```bash
-npx wt-guard check --no-tsc --strict
-```
+| Exit | Meaning | Recovery |
+| --- | --- | --- |
+| `0` | Clean (no git conflicts or new TS errors; warnings pass without `--strict`, and `demo` exits `0` unless `--fail-on-demo`) | Proceed or review `runtimeWarnings[]` if non-empty. |
+| `1` | Git conflict, new TS semantic error, or runtime warning under `--strict` | Follow the guidance workflow below using `pairs[]`, `runtimeWarnings[]`, and `mergeOrder`. |
+| `2` | Usage or environment error (not a git repo, Git < 2.38, invalid ref, bad flag) | With `--json`, parse `stdout` (`error.code`, `error.message`, `error.hint`) and retry with corrected `--base`, `--branches`, or flags. |
 
-## Exit codes
+## How to guide the user
 
-- `0`: Clean (no git conflicts or new TypeScript errors; warnings pass unless `--strict` is set).
-- `1`: Git merge conflict, new TypeScript semantic error introduced by combining branches, or a runtime warning under `--strict`.
-- `2`: Usage or environment error (not a git repo, Git < 2.38, or invalid ref).
+1. **Lead with blockers**: Report git conflicts (`pairs[].conflictingFiles`) and new TypeScript errors (`pairs[].newDiagnostics[]` with `file:line:column` and `code`) first.
+2. **Attribute warnings accurately**: For every item in `runtimeWarnings[]`, read `locations[]` (`{ ref, file }`) rather than zipping `refs[]` and `files[]`, and surface `remediation`.
+3. **Explain merge order honestly**: Present `mergeOrder.parallelGroups` and `mergeOrder.suggestedOrder` using `mergeOrder.orderingRationale` and each `conflictingPairs[].remediation`. Do not claim a hard dependency direction on symmetric conflicts when order comes from alphabetical tie-breaking.
+4. **Never leak secrets**: Do not read or echo raw `.env` values or credentials; cite only `details.endpoint` or `details.fingerprint` from `env-db-collision`.
+5. **State scope clearly**:
+   - When `lockfileDiverged` is true for a pair, `wt-guard` skips `tsc` for that pair (`tscStatus: "skipped"`) and also emits a `lockfile-divergence` entry in `runtimeWarnings[]` (fails under `--strict`).
+   - `wt-guard` does not parse `docker-compose.yml` port mappings, probe live OS listening sockets, or run project test suites.
 
-## Workflow
+## Claude Code `WorktreeCreate` hook setup
 
-1. Run `npx wt-guard check --strict` before launching services or merging worktree branches.
-2. On exit `1`, follow the `MERGE ORDER` section: merge clean parallel batches first, and rebase or fix colliding pairs before touching `main`.
-3. Do not inspect or echo raw `.env` files to diagnose DB collisions; `wt-guard` already reports redacted `host:port/db` endpoints or SHA-256 hashes.
+Bundled hook templates live alongside this skill:
+
+- `assets/claude-code/worktree-create.mjs` (Node ESM, recommended on Windows, macOS, and Linux)
+- `assets/claude-code/worktree-create.sh` (Bash for macOS, Linux, and Windows Git Bash)
+- `assets/claude-code/settings.example.json`
+
+Claude Code's `WorktreeCreate` contract sends JSON on `stdin` and reserves `stdout` strictly for the created worktree's absolute path. The bundled wrappers create the worktree via `git worktree add`, route all `wt-guard check` output to `stderr`, and print only the worktree path on `stdout`. Set `WT_GUARD_STRICT=1` to roll back the new worktree and exit non-zero on collisions or warnings, or `WT_GUARD_NO_TSC=1` to skip `tsc` during creation.

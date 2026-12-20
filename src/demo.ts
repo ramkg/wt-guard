@@ -233,6 +233,10 @@ export function runDemo(options: DemoOptions): DemoResult {
       report.targets = report.targets.map((t) => ({ name: t.name }));
     }
 
+    report.notes.push(
+      'demo exits 0 by default unless --fail-on-demo is passed; summary.exitCode reflects the simulated check result',
+    );
+
     return {
       report,
       keptTempDir: options.keepTemp ? sandboxDir : undefined,

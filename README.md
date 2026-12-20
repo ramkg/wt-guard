@@ -147,7 +147,7 @@ Hook behavior and platform notes:
 
 ## Agent Skill
 
-Install the bundled Agent Skill (`skills/wt-guard/SKILL.md`) so coding agents run `wt-guard` before starting dev servers, running migrations, or merging worktrees:
+Install the bundled Agent Skill (`skills/wt-guard/SKILL.md` + `skills/wt-guard/assets/claude-code/` hook templates) so coding agents run `wt-guard` before starting dev servers, running migrations, or merging worktrees:
 
 ```bash
 npx skills add ramkg/wt-guard

@@ -36,9 +36,13 @@ function formatPairSection(pair: PairMergeResult): string[] {
   return lines;
 }
 
-function formatWarningLine(warning: RuntimeWarning): string {
+function formatWarningLines(warning: RuntimeWarning): string[] {
   const fileSuffix = warning.files.length > 0 ? ` [${warning.files.join(', ')}]` : '';
-  return `  [${warning.kind}] ${warning.message}${fileSuffix}`;
+  const lines = [`  [${warning.kind}] ${warning.message}${fileSuffix}`];
+  if (warning.remediation) {
+    lines.push(`    fix: ${warning.remediation}`);
+  }
+  return lines;
 }
 
 export function formatTerminal(report: CheckReport): string {
@@ -67,7 +71,7 @@ export function formatTerminal(report: CheckReport): string {
     lines.push('');
     lines.push(`WARNINGS (${report.runtimeWarnings.length})`);
     for (const warning of report.runtimeWarnings) {
-      lines.push(formatWarningLine(warning));
+      lines.push(...formatWarningLines(warning));
     }
   }
 
@@ -101,6 +105,21 @@ export function formatTerminal(report: CheckReport): string {
 
 export function formatJson(report: CheckReport): string {
   return JSON.stringify(report, null, 2);
+}
+
+export function formatJsonError(code: string, message: string, hint: string): string {
+  return JSON.stringify(
+    {
+      schemaVersion: '1.0.0',
+      error: {
+        code,
+        message,
+        hint,
+      },
+    },
+    null,
+    2,
+  );
 }
 
 interface SarifRule {

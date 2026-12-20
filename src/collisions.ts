@@ -3,7 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getBlobOidsAtRef, listAddedFiles, listChangedFiles, readFileAtRef } from './git.js';
 import { LOCKFILE_NAMES } from './tsc.js';
-import type { RuntimeWarning, TargetRef } from './types.js';
+import type { RuntimeWarning, TargetRef, WarningLocation } from './types.js';
+
+function buildLocationsFromMap(byBranch: Map<string, Set<string>>): WarningLocation[] {
+  const locations: WarningLocation[] = [];
+  for (const [ref, files] of byBranch.entries()) {
+    for (const file of files) {
+      locations.push({ ref, file });
+    }
+  }
+  locations.sort((a, b) => {
+    const byRef = a.ref.localeCompare(b.ref);
+    return byRef !== 0 ? byRef : a.file.localeCompare(b.file);
+  });
+  return locations;
+}
 
 // More specific nested paths must appear before generic `migrations`.
 const MIGRATION_DIR_PATTERNS = [
@@ -71,12 +85,15 @@ export function checkMigrationCollisions(
     const [folder, prefix] = key.split('|');
     const refs = [...byBranch.keys()].sort((a, b) => a.localeCompare(b));
     const files = [...byBranch.values()].flatMap((set) => [...set]).sort((a, b) => a.localeCompare(b));
+    const locations = buildLocationsFromMap(byBranch);
     warnings.push({
       kind: 'migration-collision',
       severity: 'warning',
       message: `migration prefix ${prefix} in ${folder} added by multiple branches (${refs.join(', ')})`,
       refs,
       files,
+      locations,
+      remediation: `Rename or regenerate one branch's migration prefix (${prefix}) in ${folder} before merging.`,
       details: { folder: folder ?? '', prefix: prefix ?? '' },
     });
   }
@@ -106,12 +123,18 @@ export function checkLockfileDivergence(
 
     if (oids.size > 1) {
       const refs = targets.map((t) => t.name).sort((a, b) => a.localeCompare(b));
+      const locations: WarningLocation[] = targets
+        .filter((t) => (targetOids.get(t.name)?.get(lockfile) ?? null) !== null)
+        .map((t) => ({ ref: t.name, file: lockfile }))
+        .sort((a, b) => a.ref.localeCompare(b.ref));
       warnings.push({
         kind: 'lockfile-divergence',
         severity: 'warning',
         message: `${lockfile} diverges across branches (${refs.join(', ')})`,
         refs,
         files: [lockfile],
+        locations,
+        remediation: `Merge one branch first, regenerate ${lockfile} on the other branch, and re-run wt-guard check.`,
         details: { lockfile, distinctVersions: oids.size },
       });
     }
@@ -184,12 +207,15 @@ export function checkPortCollisions(
     if (byBranch.size < 2) continue;
     const refs = [...byBranch.keys()].sort((a, b) => a.localeCompare(b));
     const files = [...byBranch.values()].flatMap((s) => [...s]).sort((a, b) => a.localeCompare(b));
+    const locations = buildLocationsFromMap(byBranch);
     warnings.push({
       kind: 'port-collision',
       severity: 'warning',
       message: `hardcoded dev port ${port} configured across multiple branches (${refs.join(', ')})`,
       refs,
       files,
+      locations,
+      remediation: `Read port from process.env.PORT or assign distinct dev ports instead of hardcoding ${port} across worktrees.`,
       details: { port },
     });
   }
@@ -320,12 +346,15 @@ export function checkSharedEnvDbUrls(targets: TargetRef[]): RuntimeWarning[] {
     const files = [...new Set([...entry.byBranch.values()].flatMap((s) => [...s]))].sort((a, b) =>
       a.localeCompare(b),
     );
+    const locations = buildLocationsFromMap(entry.byBranch);
     warnings.push({
       kind: 'env-db-collision',
       severity: 'warning',
       message: `${entry.varName} points to the same target (${entry.redactedEndpoint}) across worktrees (${refs.join(', ')})`,
       refs,
       files,
+      locations,
+      remediation: `Point each worktree's ${entry.varName} to a separate local database or schema before running migrations or tests.`,
       details: {
         variable: entry.varName,
         endpoint: entry.redactedEndpoint,

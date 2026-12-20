@@ -64,12 +64,19 @@ export type RuntimeWarningKind =
   | 'port-collision'
   | 'env-db-collision';
 
+export interface WarningLocation {
+  ref: string;
+  file: string;
+}
+
 export interface RuntimeWarning {
   kind: RuntimeWarningKind;
   severity: 'warning';
   message: string;
   refs: string[];
   files: string[];
+  locations: WarningLocation[];
+  remediation: string;
   details?: Record<string, string | number | string[]>;
 }
 
@@ -77,12 +84,14 @@ export interface ConflictingPairSummary {
   left: string;
   right: string;
   reason: string;
+  remediation: string;
 }
 
 export interface MergeOrderResult {
   parallelGroups: string[][];
   conflictingPairs: ConflictingPairSummary[];
   suggestedOrder: string[];
+  orderingRationale: string;
 }
 
 export interface CheckSummary {
@@ -107,18 +116,45 @@ export interface CheckReport {
   summary: CheckSummary;
 }
 
+export type CliErrorCode =
+  | 'invalid_args'
+  | 'unknown_command'
+  | 'conflicting_flags'
+  | 'git_not_found'
+  | 'git_version_unsupported'
+  | 'not_a_git_repo'
+  | 'invalid_ref'
+  | 'git_error'
+  | 'unexpected_error';
+
 export class UsageError extends Error {
   readonly exitCode = 2;
-  constructor(message: string) {
+  readonly code: CliErrorCode;
+  readonly hint: string;
+  constructor(
+    message: string,
+    code: CliErrorCode = 'invalid_args',
+    hint: string = "Check CLI flags with 'npx --yes wt-guard --help'.",
+  ) {
     super(message);
     this.name = 'UsageError';
+    this.code = code;
+    this.hint = hint;
   }
 }
 
 export class EnvironmentError extends Error {
   readonly exitCode = 2;
-  constructor(message: string) {
+  readonly code: CliErrorCode;
+  readonly hint: string;
+  constructor(
+    message: string,
+    code: CliErrorCode = 'git_error',
+    hint: string = "Inspect git status/worktrees and retry with 'npx --yes wt-guard check'.",
+  ) {
     super(message);
     this.name = 'EnvironmentError';
+    this.code = code;
+    this.hint = hint;
   }
 }
