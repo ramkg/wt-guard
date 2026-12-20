@@ -282,4 +282,182 @@ describe.each(VARIANTS)('Claude Code hook wrappers ($label)', (variant) => {
     expect(branchExists(repoDir, 'wt/bad-ver-slug')).toBe(false);
     expect(fs.existsSync(path.join(repoDir, '.claude', 'worktrees', 'bad-ver-slug'))).toBe(false);
   });
+
+  it('v0.1.4 #1 & #2: refuses unsafe destination parent, rolls back only new worktree/branch, and never overwrites tracked files', () => {
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+    const outsideDir = path.join(sandbox, 'outside-target');
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    // Create an unrelated pre-existing worktree that rollback must never touch.
+    const keepRes = invokeCreate(variant, repoDir, { name: 'keep-me', cwd: repoDir });
+    expect(keepRes.status).toBe(0);
+    const keepWtPath = path.resolve(keepRes.stdout.trim());
+
+    // Branch A: tracks a regular file `.env` so copying `.env` must skip without overwriting.
+    runGitOrThrow(['checkout', '-b', 'feat/tracked-env'], repoDir);
+    writeFile(path.join(repoDir, '.env'), 'TRACKED_ENV=keep\n');
+    runGitOrThrow(['add', '-f', '.env'], repoDir);
+    runGitOrThrow(
+      ['-c', 'user.name=Hook Test', '-c', 'user.email=hook-test@example.com', 'commit', '-m', 'track .env'],
+      repoDir,
+    );
+
+    // Branch B: has `cfg` as a non-directory (symlink to outsideDir on POSIX, regular file on Windows).
+    runGitOrThrow(['checkout', '-b', 'feat/bad-dest', 'main'], repoDir);
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(outsideDir, path.join(repoDir, 'cfg'));
+      runGitOrThrow(['add', 'cfg'], repoDir);
+      runGitOrThrow(
+        ['-c', 'user.name=Hook Test', '-c', 'user.email=hook-test@example.com', 'commit', '-m', 'add symlink cfg'],
+        repoDir,
+      );
+    } else {
+      writeFile(path.join(repoDir, 'cfg'), 'not-a-directory\n');
+      commitAll(repoDir, 'add file blocking cfg dir');
+    }
+
+    // Return to main and create gitignored `.env` and `cfg/local.env` matching `.worktreeinclude`.
+    runGitOrThrow(['checkout', 'main'], repoDir);
+    writeFile(path.join(repoDir, '.gitignore'), '.env*\ncfg/\n');
+    writeFile(path.join(repoDir, '.worktreeinclude'), '.env\ncfg/local.env\n');
+    commitAll(repoDir, 'update gitignore and worktreeinclude');
+
+    writeFile(path.join(repoDir, '.env'), 'LOCAL_ENV=override_attempt\n');
+    writeFile(path.join(repoDir, 'cfg', 'local.env'), 'SECRET_CFG=1\n');
+
+    // 1. Pre-existing tracked `.env` must never be overwritten.
+    const trackedRes = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'no-overwrite', cwd: repoDir },
+      { WT_GUARD_BASE: 'feat/tracked-env' },
+    );
+    expect(trackedRes.status).toBe(0);
+    const trackedWt = path.resolve(trackedRes.stdout.trim());
+    expect(fs.readFileSync(path.join(trackedWt, '.env'), 'utf8').trim()).toBe('TRACKED_ENV=keep');
+
+    // 2. Destination parent symlink/non-dir causes copy failure + full rollback of ONLY the new worktree/branch.
+    const badRes = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'copy-fail-wt', cwd: repoDir },
+      { WT_GUARD_BASE: 'feat/bad-dest' },
+    );
+    expect(badRes.status).not.toBe(0);
+    expect(badRes.stdout.trim()).toBe('');
+    expect(badRes.stderr).toMatch(/refusing to traverse symlink or non-directory parent/i);
+    expect(fs.existsSync(path.join(outsideDir, 'local.env'))).toBe(false);
+    expect(fs.existsSync(path.join(repoDir, '.claude', 'worktrees', 'copy-fail-wt'))).toBe(false);
+    expect(branchExists(repoDir, 'wt/copy-fail-wt')).toBe(false);
+    // Unrelated worktree and branch remain untouched.
+    expect(fs.existsSync(keepWtPath)).toBe(true);
+    expect(branchExists(repoDir, 'wt/keep-me')).toBe(true);
+  });
+
+  it('v0.1.4 #3: prevents Windows shell command injection via baseRef containing & metacharacters', () => {
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+    const markerFile = path.join(sandbox, 'pwned.marker');
+    const trickyBranch = `topic&echo.pwned`;
+    runGitOrThrow(['branch', trickyBranch, 'main'], repoDir);
+
+    // Direct node invocation (shell: false) handles the branch safely with zero side effects.
+    const safeRes = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'meta-safe', cwd: repoDir },
+      { WT_GUARD_BASE: trickyBranch },
+    );
+    expect(safeRes.status).toBe(0);
+    expect(fs.existsSync(markerFile)).toBe(false);
+
+    // On Windows, a .cmd wrapper triggers the metacharacter guard BEFORE touching git state.
+    if (process.platform === 'win32') {
+      const dummyCmd = path.join(sandbox, 'dummy-guard.cmd');
+      writeFile(dummyCmd, '@echo off\r\nexit /b 0\r\n');
+      const blockedRes = invokeCreate(
+        variant,
+        repoDir,
+        { name: 'meta-blocked', cwd: repoDir },
+        { WT_GUARD_BASE: trickyBranch, WT_GUARD_BIN: dummyCmd },
+      );
+      expect(blockedRes.status).toBe(2);
+      expect(blockedRes.stdout.trim()).toBe('');
+      expect(blockedRes.stderr).toMatch(/shell metacharacters/i);
+      expect(branchExists(repoDir, 'wt/meta-blocked')).toBe(false);
+      expect(fs.existsSync(path.join(repoDir, '.claude', 'worktrees', 'meta-blocked'))).toBe(false);
+    }
+  });
+
+  it('v0.1.4 #4: falls back to local main (not feature HEAD) when origin/HEAD is a dangling symref', () => {
+    const repoDir = initRepo();
+    runGitOrThrow(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/does-not-exist'], repoDir);
+
+    runGitOrThrow(['checkout', '-b', 'feat/active-work'], repoDir);
+    writeFile(path.join(repoDir, 'feature-only.txt'), 'not on main\n');
+    commitAll(repoDir, 'feature commit');
+
+    const res = invokeCreate(variant, repoDir, { name: 'dangling-origin', cwd: repoDir });
+    expect(res.status).toBe(0);
+    const wtPath = path.resolve(res.stdout.trim());
+    expect(res.stderr).toContain('base ref "main"');
+    expect(fs.existsSync(path.join(wtPath, 'feature-only.txt'))).toBe(false);
+  });
+
+  it('v0.1.4 #5: removes a single worktree and deletes merged wt/* branch in a bare repository', () => {
+    const sandbox = createSandbox('wt-guard-bare-');
+    const seedRepo = path.join(sandbox, 'seed');
+    const bareRepo = path.join(sandbox, 'repo.git');
+    const soloWt = path.join(sandbox, 'wt-solo');
+
+    fs.mkdirSync(seedRepo, { recursive: true });
+    runGitOrThrow(['init', '-b', 'main'], seedRepo);
+    writeFile(path.join(seedRepo, 'README.md'), '# bare test\n');
+    commitAll(seedRepo, 'initial');
+
+    runGitOrThrow(['clone', '--bare', seedRepo, bareRepo], sandbox);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/solo', soloWt, 'main'], bareRepo);
+
+    const rmRes = invokeRemove(variant, bareRepo, { worktree_path: soloWt, cwd: bareRepo });
+    expect(rmRes.status).toBe(0);
+    expect(rmRes.stdout).toBe('');
+    expect(fs.existsSync(soloWt)).toBe(false);
+    expect(branchExists(bareRepo, 'wt/solo')).toBe(false);
+  });
+
+  it('v0.1.4 #6: refuses removing a worktree with registered descendants while allowing sibling prefixes', () => {
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+    const parentWt = path.join(sandbox, 'wt-parent');
+    const nestedWt = path.join(parentWt, 'nested-child');
+    const siblingWt = path.join(sandbox, 'wt-parent-2');
+
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/parent', parentWt, 'main'], repoDir);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/nested-child', nestedWt, 'main'], repoDir);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/parent-2', siblingWt, 'main'], repoDir);
+
+    // Must refuse removing parentWt while nestedWt is registered inside it.
+    const blocked = invokeRemove(variant, repoDir, { worktree_path: parentWt, cwd: repoDir });
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stdout).toBe('');
+    expect(blocked.stderr).toMatch(/registered descendant worktree/i);
+    expect(fs.existsSync(parentWt)).toBe(true);
+    expect(fs.existsSync(nestedWt)).toBe(true);
+    expect(branchExists(repoDir, 'wt/parent')).toBe(true);
+
+    // Removing the nested child first succeeds.
+    const rmChild = invokeRemove(variant, repoDir, { worktree_path: nestedWt, cwd: repoDir });
+    expect(rmChild.status).toBe(0);
+    expect(fs.existsSync(nestedWt)).toBe(false);
+    expect(branchExists(repoDir, 'wt/nested-child')).toBe(false);
+
+    // Removing parentWt now succeeds even though sibling prefix `wt-parent-2` exists!
+    const rmParent = invokeRemove(variant, repoDir, { worktree_path: parentWt, cwd: repoDir });
+    expect(rmParent.status).toBe(0);
+    expect(fs.existsSync(parentWt)).toBe(false);
+    expect(branchExists(repoDir, 'wt/parent')).toBe(false);
+    expect(fs.existsSync(siblingWt)).toBe(true);
+    expect(branchExists(repoDir, 'wt/parent-2')).toBe(true);
+  });
 });

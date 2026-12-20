@@ -152,9 +152,9 @@ Add to `.claude/settings.json` (use absolute paths to the wrapper scripts):
 
 Hook behavior and platform notes:
 
-- `worktree-create` resolves a clean base ref (`WT_GUARD_BASE` -> `origin/HEAD` -> `main` -> `master` -> `HEAD`), refuses to overwrite existing `wt/<slug>` branches, copies gitignored regular files listed in `.worktreeinclude` before running `npx --yes wt-guard@${WT_GUARD_VERSION:-0.1.3} check --base <baseRef>` to `stderr`, and prints only the created worktree path on `stdout`.
-- Copied `.env` files are checked by `wt-guard` for shared DB targets. Set `WT_GUARD_STRICT=1` to roll back both the worktree and `wt/<slug>` branch on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
-- `worktree-remove` removes clean worktrees safely (refusing to wipe dirty files), prunes metadata, and deletes merged `wt/*` branches via `git branch -d` (preserving unmerged branches with a `stderr` note).
+- `worktree-create` resolves a clean base ref (`WT_GUARD_BASE` -> `origin/HEAD` -> `main` -> `master` -> `HEAD`), refuses to overwrite existing `wt/<slug>` branches, safely copies gitignored regular files listed in `.worktreeinclude` (rolling back the new worktree and branch on copy failure) before running `npx --yes wt-guard@${WT_GUARD_VERSION:-0.1.4} check --base <baseRef>` to `stderr`, and prints only the created worktree path on `stdout`.
+- Copied `.env` files are checked across active non-base worktrees; collisions with the base worktree (such as `main`'s `.env`) are excluded from default active-worktree discovery unless explicitly included via `--branches`. Set `WT_GUARD_STRICT=1` to roll back both the worktree and `wt/<slug>` branch on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
+- `worktree-remove` refuses to remove worktrees with nested descendant worktrees or uncommitted changes, prunes metadata, and deletes merged `wt/*` branches via `git branch -d` (preserving unmerged branches with a `stderr` note). Note that `git worktree remove` deletes gitignored files inside the removed worktree (including copied `.env` or local config from `.worktreeinclude`); preserve any ignored files you need before removal.
 - On Windows, prefer `.mjs` over `.sh`: PowerShell/cmd do not run `.sh` scripts natively, and Git Bash path conversion (`/c/...` vs `C:/...`) can vary across hook runners.
 
 ## Agent Skill
