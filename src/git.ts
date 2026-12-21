@@ -187,8 +187,11 @@ export function resolveDefaultBase(repoRoot: string, explicitBase?: string): str
   const originHead = runGit(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], repoRoot);
   if (originHead.status === 0) {
     const target = originHead.stdout.trim();
-    const shortName = target.replace(/^refs\/remotes\/origin\//, '');
-    if (refExists(repoRoot, shortName)) return shortName;
+    const remoteRef = target.startsWith('refs/remotes/')
+      ? target.slice('refs/remotes/'.length)
+      : target;
+    // Prefer the verified remote tracking ref (e.g. origin/main) over a possibly behind local branch.
+    if (refExists(repoRoot, remoteRef)) return remoteRef;
     if (refExists(repoRoot, target)) return target;
   }
 
@@ -204,6 +207,51 @@ export function resolveDefaultBase(repoRoot: string, explicitBase?: string): str
   }
 
   return resolveCommit(repoRoot, 'HEAD');
+}
+
+function resolveExcludedBaseBranches(repoRoot: string, baseRef: string): Set<string> {
+  const excluded = new Set<string>([baseRef]);
+
+  if (baseRef === 'HEAD') {
+    const headBranch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
+    if (headBranch.status === 0 && headBranch.stdout.trim()) {
+      excluded.add(headBranch.stdout.trim());
+    }
+    return excluded;
+  }
+
+  if (baseRef.startsWith('refs/heads/')) {
+    excluded.add(baseRef.slice('refs/heads/'.length));
+    return excluded;
+  }
+
+  // Only exclude the local branch matching the remote base's branch name (e.g. origin/main -> main),
+  // NOT feature/wt/* branches whose upstream also tracks origin/main via branch.autoSetupMerge.
+  if (baseRef.startsWith('refs/remotes/')) {
+    const withoutPrefix = baseRef.slice('refs/remotes/'.length);
+    const slashIdx = withoutPrefix.indexOf('/');
+    if (slashIdx > 0) {
+      excluded.add(withoutPrefix);
+      excluded.add(withoutPrefix.slice(slashIdx + 1));
+    }
+    return excluded;
+  }
+
+  const remotesRes = runGit(['remote'], repoRoot);
+  if (remotesRes.status === 0) {
+    const remotes = remotesRes.stdout
+      .split(/\r?\n/)
+      .map((r) => r.trim())
+      .filter(Boolean);
+    for (const remote of remotes) {
+      const prefix = `${remote}/`;
+      if (baseRef.startsWith(prefix) && baseRef.length > prefix.length) {
+        excluded.add(baseRef.slice(prefix.length));
+      }
+    }
+  }
+
+  return excluded;
 }
 
 export function discoverTargets(
@@ -242,6 +290,7 @@ export function discoverTargets(
   }
 
   const baseCommit = resolveCommit(repoRoot, baseRef);
+  const excludedBaseBranches = resolveExcludedBaseBranches(repoRoot, baseRef);
   const targets: TargetRef[] = [];
 
   for (const wt of worktrees) {
@@ -253,7 +302,7 @@ export function discoverTargets(
       notes.push(`skipped detached HEAD worktree (${path.basename(wt.path)})`);
       continue;
     }
-    if (wt.branch === baseRef) {
+    if (excludedBaseBranches.has(wt.branch)) {
       continue;
     }
     const commitOid = resolveCommit(repoRoot, wt.branch);

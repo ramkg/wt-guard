@@ -374,4 +374,39 @@ describe('wt-guard integration tests', () => {
     };
     expect(badRefErr.error.code).toBe('invalid_ref');
   });
+
+  it('excludes local main base worktree when --base origin/main is used', () => {
+    const sandbox = createTempDir('wt-guard-origin-base-');
+    const upstream = path.join(sandbox, 'upstream.git');
+    const localRepo = path.join(sandbox, 'local');
+    const wtA = path.join(sandbox, 'wt-a');
+    const wtB = path.join(sandbox, 'wt-b');
+
+    fs.mkdirSync(upstream, { recursive: true });
+    runGitOrThrow(['init', '--bare', '-b', 'main'], upstream);
+    runGitOrThrow(['clone', upstream, localRepo], sandbox);
+    writeFile(path.join(localRepo, 'README.md'), '# base\n');
+    commitAll(localRepo, 'init main');
+    runGitOrThrow(['push', '-u', 'origin', 'main'], localRepo);
+
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/a', wtA, 'origin/main'], localRepo);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/b', wtB, 'origin/main'], localRepo);
+
+    // Local main has a shared .env; with --base origin/main, local main must be excluded.
+    writeFile(path.join(localRepo, '.env'), 'DATABASE_URL=postgres://u:p@localhost:5432/base_db\n');
+    writeFile(path.join(wtA, '.env'), 'DATABASE_URL=postgres://u:p@localhost:5432/base_db\n');
+    writeFile(path.join(wtB, '.env'), 'DATABASE_URL=postgres://u:p@localhost:5432/other_db\n');
+
+    const report = runCheck({
+      cwd: localRepo,
+      base: 'origin/main',
+      noTsc: true,
+      strict: true,
+      keepTemp: false,
+    });
+
+    expect(report.targets.map((t) => t.name)).toEqual(['wt/a', 'wt/b']);
+    expect(report.runtimeWarnings).toHaveLength(0);
+    expect(report.summary.exitCode).toBe(0);
+  });
 });

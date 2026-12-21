@@ -460,4 +460,203 @@ describe.each(VARIANTS)('Claude Code hook wrappers ($label)', (variant) => {
     expect(fs.existsSync(siblingWt)).toBe(true);
     expect(branchExists(repoDir, 'wt/parent-2')).toBe(true);
   });
+
+  it('v0.1.5 #1: logs subprocess startup errors to stderr and stays advisory when only wt-guard fails to start', () => {
+    const repoDir = initRepo();
+
+    // Missing wt-guard script in advisory mode still returns worktreePath and logs failure on stderr.
+    const missingBin = path.join(path.dirname(repoDir), 'does-not-exist-cli.js');
+    const advisory = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'advisory-missing-bin', cwd: repoDir },
+      { WT_GUARD_BIN: missingBin },
+    );
+    expect(advisory.status).toBe(0);
+    expect(fs.existsSync(path.resolve(advisory.stdout.trim()))).toBe(true);
+    expect(advisory.stderr.length).toBeGreaterThan(0);
+
+    // For .mjs, simulate ENOENT when git executable cannot start (empty PATH).
+    if (variant.label === 'mjs') {
+      const noGitCreate = spawnSync(variant.createCmd, variant.createArgs, {
+        cwd: repoDir,
+        input: JSON.stringify({ name: 'no-git', cwd: repoDir }),
+        encoding: 'utf8',
+        env: { PATH: '' },
+      });
+      expect(noGitCreate.status).toBe(2);
+      expect(noGitCreate.stdout).toBe('');
+      expect(noGitCreate.stderr).toMatch(/failed to execute git/i);
+
+      const noGitRemove = spawnSync(variant.removeCmd, variant.removeArgs, {
+        cwd: repoDir,
+        input: JSON.stringify({ worktree_path: repoDir, cwd: repoDir }),
+        encoding: 'utf8',
+        env: { PATH: '' },
+      });
+      expect(noGitRemove.status).toBe(2);
+      expect(noGitRemove.stdout).toBe('');
+      expect(noGitRemove.stderr).toMatch(/failed to execute git/i);
+    }
+  });
+
+  it('v0.1.5 #2: cleans up orphan wt/<slug> branch when git worktree add -b fails on non-empty target dir so retry succeeds', () => {
+    const repoDir = initRepo();
+    const blockerDir = path.join(repoDir, '.claude', 'worktrees', 'retry-slug');
+    writeFile(path.join(blockerDir, 'preexisting.txt'), 'blocks worktree add\n');
+
+    const failed = invokeCreate(variant, repoDir, { name: 'retry-slug', cwd: repoDir });
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout.trim()).toBe('');
+    expect(branchExists(repoDir, 'wt/retry-slug')).toBe(false);
+
+    // Clear the non-empty directory and retry the exact same slug cleanly.
+    fs.rmSync(blockerDir, { recursive: true, force: true });
+    const retried = invokeCreate(variant, repoDir, { name: 'retry-slug', cwd: repoDir });
+    expect(retried.status).toBe(0);
+    expect(fs.existsSync(path.resolve(retried.stdout.trim()))).toBe(true);
+    expect(branchExists(repoDir, 'wt/retry-slug')).toBe(true);
+  });
+
+  it('v0.1.5 #3: prefers verified remote origin/main over behind local main', () => {
+    const sandbox = createSandbox('wt-guard-origin-ahead-');
+    const upstreamBare = path.join(sandbox, 'upstream.git');
+    const pusher = path.join(sandbox, 'pusher');
+    const localClone = path.join(sandbox, 'local');
+
+    fs.mkdirSync(upstreamBare, { recursive: true });
+    runGitOrThrow(['init', '--bare', '-b', 'main'], upstreamBare);
+
+    runGitOrThrow(['clone', upstreamBare, pusher], sandbox);
+    writeFile(path.join(pusher, 'README.md'), '# v1\n');
+    commitAll(pusher, 'v1');
+    runGitOrThrow(['push', '-u', 'origin', 'main'], pusher);
+
+    runGitOrThrow(['clone', upstreamBare, localClone], sandbox);
+
+    // Advance upstream main while localClone's local main stays behind.
+    writeFile(path.join(pusher, 'upstream-only.txt'), 'from origin/main\n');
+    commitAll(pusher, 'v2 upstream');
+    runGitOrThrow(['push', 'origin', 'main'], pusher);
+
+    runGitOrThrow(['fetch', 'origin'], localClone);
+
+    const res = invokeCreate(variant, localClone, { name: 'from-origin', cwd: localClone });
+    expect(res.status).toBe(0);
+    const wtPath = path.resolve(res.stdout.trim());
+    expect(res.stderr).toContain('base ref "origin/main"');
+    expect(fs.existsSync(path.join(wtPath, 'upstream-only.txt'))).toBe(true);
+  });
+
+  it('v0.1.5 #4 & #5: skips dangling source symlinks and POSIX FIFOs in .worktreeinclude without blocking or aborting', () => {
+    if (process.platform === 'win32') return;
+
+    const repoDir = initRepo();
+    writeFile(path.join(repoDir, '.gitignore'), 'dangling.env\ngood.env\npipe.fifo\npipe-link.env\n');
+    writeFile(path.join(repoDir, '.worktreeinclude'), 'dangling.env\ngood.env\npipe-link.env\n');
+    commitAll(repoDir, 'add ignore and worktreeinclude');
+
+    writeFile(path.join(repoDir, 'good.env'), 'GOOD=1\n');
+    fs.symlinkSync(path.join(repoDir, 'missing-target.env'), path.join(repoDir, 'dangling.env'));
+
+    const fifoPath = path.join(repoDir, 'pipe.fifo');
+    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    expect(mk.status).toBe(0);
+    fs.symlinkSync(fifoPath, path.join(repoDir, 'pipe-link.env'));
+
+    const res = invokeCreate(variant, repoDir, { name: 'dangling-and-fifo', cwd: repoDir });
+    expect(res.status).toBe(0);
+    const wtPath = path.resolve(res.stdout.trim());
+    expect(fs.existsSync(path.join(wtPath, 'good.env'))).toBe(true);
+    expect(fs.existsSync(path.join(wtPath, 'dangling.env'))).toBe(false);
+    expect(fs.existsSync(path.join(wtPath, 'pipe-link.env'))).toBe(false);
+    expect(res.stderr).toMatch(/skipped dangling source symlink/i);
+    expect(res.stderr).toMatch(/skipped non-regular source file/i);
+  });
+
+  it('v0.1.5 #6: executes spaced Windows .cmd WT_GUARD_BIN cleanly and rejects unsafe .cmd paths', () => {
+    if (process.platform !== 'win32') return;
+
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+    const spacedCmd = path.join(sandbox, 'spaced dir', 'my guard.cmd');
+    writeFile(spacedCmd, '@echo off\r\necho SPACED_CMD_OK\r\nexit /b 0\r\n');
+
+    const okRes = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'spaced-cmd-ok', cwd: repoDir },
+      { WT_GUARD_BIN: spacedCmd },
+    );
+    expect(okRes.status).toBe(0);
+    expect(okRes.stderr).toContain('SPACED_CMD_OK');
+    expect(okRes.stdout.trim().split(/\r?\n/)).toHaveLength(1);
+    expect(fs.existsSync(path.resolve(okRes.stdout.trim()))).toBe(true);
+
+    const unsafeCmd = path.join(sandbox, 'bad&name.cmd');
+    const badRes = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'unsafe-cmd-blocked', cwd: repoDir },
+      { WT_GUARD_BIN: unsafeCmd },
+    );
+    expect(badRes.status).toBe(2);
+    expect(badRes.stdout.trim()).toBe('');
+    expect(badRes.stderr).toMatch(/unsafe cmd\.exe characters/i);
+    expect(branchExists(repoDir, 'wt/unsafe-cmd-blocked')).toBe(false);
+  });
+
+  it('v0.1.5 #7 & #8b: handles POSIX trailing-backslash descendant guard and newline-containing paths', () => {
+    if (process.platform === 'win32') return;
+
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+
+    // Trailing literal backslash directory on POSIX.
+    const parentBackslash = path.join(sandbox, 'parent\\');
+    const nestedChild = path.join(parentBackslash, 'children', 'kid');
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/parent-bs', parentBackslash, 'main'], repoDir);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/kid-bs', nestedChild, 'main'], repoDir);
+
+    const blocked = invokeRemove(variant, repoDir, { worktree_path: parentBackslash, cwd: repoDir });
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toMatch(/registered descendant worktree/i);
+    expect(fs.existsSync(parentBackslash)).toBe(true);
+    expect(fs.existsSync(nestedChild)).toBe(true);
+
+    // Newline-containing worktree path (tests NUL-delimited parsing in .sh and --porcelain -z).
+    const newlineWt = path.join(sandbox, 'wt-line1\nline2');
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/newline-wt', newlineWt, 'main'], repoDir);
+    const rmNl = invokeRemove(variant, repoDir, { worktree_path: newlineWt, cwd: repoDir });
+    expect(rmNl.status).toBe(0);
+    expect(rmNl.stdout).toBe('');
+    expect(fs.existsSync(newlineWt)).toBe(false);
+    expect(branchExists(repoDir, 'wt/newline-wt')).toBe(false);
+  });
+
+  it('v0.1.5 #8a: pre-publish ownership check fails with empty stdout if worktree is removed mid-check', () => {
+    const repoDir = initRepo();
+    const sandbox = path.dirname(repoDir);
+    const saboteur = path.join(sandbox, 'saboteur.mjs');
+    const targetWt = path.join(repoDir, '.claude', 'worktrees', 'vanished-wt');
+
+    writeFile(
+      saboteur,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync('git', ['worktree', 'remove', '--force', ${JSON.stringify(targetWt)}], { cwd: process.cwd() });`,
+        'process.exit(0);',
+      ].join('\n'),
+    );
+
+    const res = invokeCreate(
+      variant,
+      repoDir,
+      { name: 'vanished-wt', cwd: repoDir },
+      { WT_GUARD_BIN: saboteur },
+    );
+    expect(res.status).toBe(1);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toMatch(/no longer registered/i);
+  });
 });
