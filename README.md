@@ -2,23 +2,37 @@
 
 [![CI](https://github.com/ramkg/wt-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ramkg/wt-guard/actions/workflows/ci.yml)
 
-Git worktrees isolate files, not combined TypeScript builds or shared local runtime state. When parallel coding agents (Claude Code, Codex, Gemini CLI, Cursor) work in separate worktrees, `wt-guard` checks pairwise merges in a temporary directory and flags git conflicts, new `tsc` errors, duplicate migration prefixes, colliding hardcoded dev ports, diverged lockfiles, and shared `.env` database targets before you touch `main`.
+**Catch changes that merge cleanly in Git but break the TypeScript build together.**
+
+One agent renames a billing function. Another adds a new caller using the old name. Each branch passes on its own. Git sees edits to different files and merges them cleanly. `wt-guard` checks the combined code in a temporary directory and reports the two missing exports before you merge.
 
 ## First run
 
-Check active worktrees in your repository:
-
-```bash
-npx wt-guard check
-```
-
-Try it without touching your repo (runs against an isolated temp repo in `os.tmpdir()`):
+With Node.js 20+ and Git 2.38+, try the example in an isolated temporary repository.
 
 ```bash
 npx wt-guard demo
 ```
 
-Real output captured from `wt-guard check` against two green worktrees with disjoint edits:
+![30-second wt-guard demo showing a clean Git merge, two new TypeScript errors and three collision warnings](docs/images/wt-guard-demo.svg)
+
+**Why does the demo say FAIL?** The fixture deliberately breaks the combined build. The demo itself exits zero unless you pass `--fail-on-demo`. [See the CI run](https://github.com/ramkg/wt-guard/actions/runs/50836331606/job/156896497398) or [read the v0.1.5 release notes](https://github.com/ramkg/wt-guard/releases/tag/v0.1.5).
+
+## Check your own branches
+
+Run `npx wt-guard check` from your repository to discover active worktrees. For a specific pair, substitute your own local branch names and base in this example.
+
+```bash
+git worktree list
+npx wt-guard check --base main --branches agent/invoice-summary,agent/rename-billing
+```
+
+For Codex, Cursor, Gemini CLI or Claude Code, give each task its own branch and worktree. Commit the changes you want compared, then run the check before merging. The merge simulation compares committed refs. Checks for shared local database targets also use worktree environment files when available.
+
+If the combined build fails, update the stale imports and run the check again. If it reports a shared port or database, give each worktree a distinct local target. Use `--strict` to make warnings fail the check too.
+
+<details>
+<summary>Example check output from two branches</summary>
 
 ```text
 wt-guard: checked 2 branches against main (1 pair)
@@ -41,6 +55,8 @@ MERGE ORDER
 
 RESULT: FAIL (0 git conflicts, 1 semantic error pair, 3 warnings)
 ```
+
+</details>
 
 ## What it checks
 
@@ -176,6 +192,10 @@ npx skills add ramkg/wt-guard
     node-version: 22
 - run: npx wt-guard check --branches "feat/billing,feat/invoices" --sarif > wt-guard.sarif
 ```
+
+## Report a missed collision or a false alarm
+
+[Open an issue](https://github.com/ramkg/wt-guard/issues) with your OS, Git and Node.js versions, the wt-guard version, a minimal pair of branch changes, and what you expected versus what happened. Use fictional names and sanitized output. Leave out credentials, private source code and `.env` contents.
 
 ## Author
 
