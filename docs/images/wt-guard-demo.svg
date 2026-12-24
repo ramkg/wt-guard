@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 560" width="1060" height="560" role="img" aria-labelledby="title desc">
+  <title id="title">A clean Git merge can still break the build</title>
+  <desc id="desc">Condensed wt-guard demo. Two branches pass separately, but a renamed billing export breaks two imports when combined. The check also flags a migration, port and database collision.</desc>
+  <style>
+    text { fill: #e6edf6; font: 22px 'SFMono-Regular', Consolas, 'Liberation Mono', monospace }
+    .small { font-size: 18px; fill: #afc0d6 }
+    .mint { fill: #63e6bb }
+    .gold { fill: #ffce7e }
+    .bad { fill: #ff918a }
+    .title { font: bold 26px system-ui, sans-serif }
+    @media (prefers-reduced-motion: no-preference) {
+      .reveal { animation: show .4s ease-out backwards }
+      .pair { animation-delay: 2s }
+      .merge { animation-delay: 6s }
+      .check { animation-delay: 9s }
+      .imports { animation-delay: 11s }
+      .warnings { animation-delay: 16s }
+      .plan { animation-delay: 20s }
+      .result { animation-delay: 23s }
+      .progress { animation: play 30s linear both }
+    }
+    @keyframes show { from { opacity: 0 } to { opacity: 1 } }
+    @keyframes play { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+  </style>
+  <rect width="1060" height="560" rx="20" fill="#0d1828"/>
+  <circle cx="42" cy="38" r="7" fill="#ff918a"/>
+  <circle cx="66" cy="38" r="7" fill="#ffce7e"/>
+  <circle cx="90" cy="38" r="7" fill="#63e6bb"/>
+  <text x="130" y="46" class="title">wt-guard</text>
+  <text x="1020" y="44" class="small" text-anchor="end">v0.1.5  /  condensed demo  /  30s</text>
+  <path d="M0 74H1060" stroke="#35475d"/>
+  <path class="progress" d="M0 74H1060" stroke="#63e6bb" stroke-width="4"/>
+  <text x="40" y="126"><tspan class="mint">$ </tspan>node dist/cli.js demo</text>
+  <g class="reveal pair">
+    <text x="40" y="171" class="small">Two branches pass separately against main</text>
+    <text x="40" y="208">agent/invoice-summary  +  agent/rename-billing</text>
+  </g>
+  <text class="mint reveal merge" x="40" y="262">git merge: clean</text>
+  <text class="bad reveal check" x="40" y="301">tsc check: 2 new errors</text>
+  <g class="reveal imports">
+    <text x="68" y="338">TS2305  src/invoices.ts:1:10   missing export  formatInvoiceTotal</text>
+    <text x="68" y="373">TS2305  src/invoices.ts:1:35   missing export  InvoiceTotal</text>
+  </g>
+  <text class="gold reveal warnings" x="40" y="425">WARNINGS (3)   migration 20260501100000  /  port 4000  /  shared DB</text>
+  <text class="reveal plan" x="40" y="468">Merge separately and update the invoice imports.</text>
+  <g class="reveal result">
+    <rect x="28" y="493" width="1004" height="47" rx="8" fill="#362333"/>
+    <text class="bad" x="42" y="525">RESULT: FAIL (0 git conflicts, 1 semantic error pair, 3 warnings)</text>
+  </g>
+</svg>
