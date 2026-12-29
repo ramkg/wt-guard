@@ -1,7 +1,7 @@
 ---
 name: wt-guard
 description: Speculatively merge parallel git worktrees and catch git conflicts, cross-file TypeScript breakages, duplicate migration prefixes, diverged lockfiles, colliding dev ports, and shared .env database targets before touching main. Use when creating or merging git worktrees, running parallel Claude Code, Codex, Cursor, or Gemini CLI sessions, debugging port, DB, migration, or lockfile clashes, evaluating wt-guard, or configuring a Claude Code WorktreeCreate hook.
-compatibility: Requires git >= 2.38 and Node.js.
+compatibility: Requires Git >= 2.38 and Node.js >= 20.
 ---
 
 # wt-guard
@@ -58,8 +58,11 @@ Bundled hook templates live alongside this skill:
 - `assets/claude-code/worktree-create.sh` and `worktree-remove.sh` (Bash for macOS, Linux, and Windows Git Bash)
 - `assets/claude-code/settings.example.json` (wires both `WorktreeCreate` and `WorktreeRemove`)
 
+Keep the hook directory together. Both Bash entry points call the adjacent Node scripts, which import `worktree-safety.mjs`. The hooks require Node.js 20 or newer.
+
 Behavior and overrides:
 
 - `WorktreeCreate` reads JSON on `stdin`, branches from `WT_GUARD_BASE` (default: `origin/<default>`, `main`, `master`, or `HEAD`), refuses to overwrite existing `wt/<slug>` branches, safely copies gitignored regular files listed in `.worktreeinclude` (skipping dangling source symlinks/FIFOs; rolling back worktree + branch on destination/copy failure) before running `npx --yes wt-guard@${WT_GUARD_VERSION:-0.1.5} check --base <baseRef>` to `stderr`, verifies registration, and prints only the absolute worktree path on `stdout`.
-- Copied `.env` files trigger `env-db-collision` warnings across parallel non-base worktrees that share the same DB target; collisions with the base worktree (for example `main`'s `.env`) are excluded from default active-worktree discovery and do not trigger warnings or `WT_GUARD_STRICT=1` rollback. Because `WorktreeCreate` hooks build their own `wt-guard check --base <baseRef>` arguments and do not accept `--branches`, run `npx --yes wt-guard check --branches ...` manually (and handle any follow-up cleanup separately) if you want to compare against the base worktree. Set `WT_GUARD_STRICT=1` to roll back both the worktree and `wt/<slug>` branch on collisions/warnings, or `WT_GUARD_NO_TSC=1` to skip `tsc`.
-- `WorktreeRemove` refuses to remove worktrees containing nested descendant worktrees or uncommitted changes, prunes metadata, and runs `git branch -d` on `wt/*` branches only (preserving unmerged commits with a `stderr` note). Warning: `git worktree remove` deletes gitignored files inside the removed worktree (including copied `.env` or local config from `.worktreeinclude`); back up any ignored files you need before removal.
+- Database collision checks compare matching `DATABASE_URL`, `POSTGRES_URL`, `REDIS_URL`, or `PGHOST` and `PGDATABASE` settings across active non-base worktrees. Other keys such as `MYSQL_URL` are ignored. To include the base, run `npx --yes wt-guard check --branches ...` manually.
+- Set `WT_GUARD_STRICT=1` to reject a checkout on warnings or `WT_GUARD_NO_TSC=1` to skip the TypeScript check. Rollback leaves the checkout in place if ownership has changed, a nested Git checkout is found, or Git refuses a safe removal. Inspect any retained worktree before retrying.
+- `WorktreeRemove` refuses dirty or nested checkouts and uses `git branch -d` for merged `wt/*` branches. When the chosen base is a branch, the creation hook configures it as the upstream for this check. Back up ignored files before removal. Git deletes them, including copies made by `.worktreeinclude`.

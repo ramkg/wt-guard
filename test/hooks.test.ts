@@ -133,6 +133,108 @@ afterEach(() => {
 });
 
 describe.each(VARIANTS)('Claude Code hook wrappers ($label)', (variant) => {
+  it('keeps an ignored nested checkout from a different repository', () => {
+    const repoDir = initRepo();
+    const other = initRepo();
+    const parent = path.join(path.dirname(repoDir), 'parent');
+    const child = path.join(parent, 'secrets', 'child');
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/parent', parent, 'main'], repoDir);
+    runGitOrThrow(['worktree', 'add', '--detach', child, 'main'], other);
+    const edits = path.join(child, 'README.md');
+    writeFile(edits, 'unsaved changes');
+    const result = invokeRemove(variant, repoDir, { worktree_path: parent });
+    expect(result.status).not.toBe(0);
+    expect(fs.readFileSync(edits, 'utf8')).toBe('unsaved changes');
+    expect(branchExists(repoDir, 'wt/parent')).toBe(true);
+  });
+
+  it('preserves trailing whitespace in the requested path', () => {
+    if (process.platform === 'win32') return;
+    const repoDir = initRepo();
+    const first = path.join(path.dirname(repoDir), 'clean');
+    const second = first + ' \n';
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/a', first, 'main'], repoDir);
+    runGitOrThrow(['worktree', 'add', '-b', 'wt/b', second, 'main'], repoDir);
+    const result = invokeRemove(variant, repoDir, { worktree_path: second });
+    expect(result.status).toBe(0);
+    expect(fs.existsSync(first)).toBe(true);
+    expect(fs.existsSync(second)).toBe(false);
+  });
+
+  it('compares a merged task with its configured local base even when HEAD differs', () => {
+    const repoDir = initRepo();
+    runGitOrThrow(['branch', 'release'], repoDir);
+    const created = invokeCreate(variant, repoDir, { name: 'task' }, { WT_GUARD_BASE: 'release' });
+    expect(created.status).toBe(0);
+    const target = created.stdout.trim();
+    writeFile(path.join(target, 'result'), 'done');
+    commitAll(target, 'completed task');
+    runGitOrThrow(['branch', '-f', 'release', 'wt/task'], repoDir);
+    const removed = invokeRemove(variant, repoDir, { worktree_path: target });
+    expect(removed.status).toBe(0);
+    expect(branchExists(repoDir, 'wt/task')).toBe(false);
+  });
+
+  it('never deletes a branch claimed by another process after the initial check', () => {
+    if (process.platform === 'win32') return;
+    const repoDir = initRepo();
+    const bin = path.join(path.dirname(repoDir), 'bin');
+    const git = path.join(bin, 'git');
+    const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+    writeFile(git, [
+      '#!/bin/sh',
+      'if [ "$1" = show-ref ] && [ "$4" = refs/heads/wt/race ]; then',
+      '  "$REAL_GIT" branch wt/race main || exit 2',
+      '  exit 1',
+      'fi',
+      'exec "$REAL_GIT" "$@"',
+    ].join('\n'));
+    fs.chmodSync(git, 0o755);
+    const result = invokeCreate(variant, repoDir, { name: 'race' }, {
+      PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: real,
+    });
+    expect(result.status).not.toBe(0);
+    expect(branchExists(repoDir, 'wt/race')).toBe(true);
+  });
+
+  it('keeps an ignored nested checkout during strict rollback', () => {
+    const repoDir = initRepo();
+    const other = initRepo();
+    const parent = path.join(repoDir, '.claude', 'worktrees', 'nested');
+    const child = path.join(parent, 'secrets', 'child');
+    const guard = path.join(path.dirname(repoDir), 'nested.mjs');
+    writeFile(guard, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      `execFileSync('git', ['-C', ${JSON.stringify(other)}, 'worktree', 'add', '--detach', ${JSON.stringify(child)}, 'main']);`,
+      `writeFileSync(${JSON.stringify(path.join(child, 'README.md'))}, 'in progress');`,
+      'process.exit(1);',
+    ].join('\n'));
+    const result = invokeCreate(variant, repoDir, { name: 'nested' }, { WT_GUARD_BIN: guard, WT_GUARD_STRICT: '1' });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(fs.readFileSync(path.join(child, 'README.md'), 'utf8')).toBe('in progress');
+    expect(branchExists(repoDir, 'wt/nested')).toBe(true);
+  });
+
+  it.each(['0', '1'])('does not publish or roll back a replacement checkout (strict=%s)', (strict) => {
+    const repoDir = initRepo();
+    const target = path.join(repoDir, '.claude', 'worktrees', 'replaced');
+    const guard = path.join(path.dirname(repoDir), 'replace.mjs');
+    writeFile(guard, [
+      "import { execFileSync } from 'node:child_process';",
+      `const dir = ${JSON.stringify(target)};`,
+      "execFileSync('git', ['worktree', 'remove', dir]);",
+      "execFileSync('git', ['worktree', 'add', dir, 'wt/replaced']);",
+      'process.exit(1);',
+    ].join('\n'));
+    const result = invokeCreate(variant, repoDir, { name: 'replaced' }, { WT_GUARD_BIN: guard, WT_GUARD_STRICT: strict });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(fs.existsSync(path.join(target, '.git'))).toBe(true);
+    expect(branchExists(repoDir, 'wt/replaced')).toBe(true);
+  });
+
   it('Finding #1: branches from main instead of feature HEAD (avoiding inherited migrations) and supports WT_GUARD_BASE=HEAD', () => {
     const repoDir = initRepo();
 
@@ -541,10 +643,11 @@ describe.each(VARIANTS)('Claude Code hook wrappers ($label)', (variant) => {
 
     runGitOrThrow(['fetch', 'origin'], localClone);
 
+    runGitOrThrow(['branch', 'origin/main', 'main'], localClone);
     const res = invokeCreate(variant, localClone, { name: 'from-origin', cwd: localClone });
     expect(res.status).toBe(0);
     const wtPath = path.resolve(res.stdout.trim());
-    expect(res.stderr).toContain('base ref "origin/main"');
+    expect(res.stderr).toContain('base ref "refs/remotes/origin/main"');
     expect(fs.existsSync(path.join(wtPath, 'upstream-only.txt'))).toBe(true);
   });
 

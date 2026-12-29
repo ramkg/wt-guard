@@ -6,13 +6,14 @@
  *   - Reads JSON on stdin (`worktree_path`, optional `cwd`).
  *   - Validates `worktree_path` belongs to a git repository and does not contain
  *     any nested registered descendant worktrees.
- *   - Removes the worktree safely (refuses to wipe uncommitted changes), prunes metadata,
+ *   - Removes the worktree safely (refuses to wipe uncommitted changes),
  *     and safely deletes the `wt/<slug>` branch with `git branch -d` if merged.
  *   - Supports bare repositories via `--git-common-dir`.
  *   - Keeps stdout empty; all diagnostics go to stderr.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { canRemoveCheckout } from './worktree-safety.mjs';
 import path from 'node:path';
 
 function readStdin() {
@@ -80,12 +81,12 @@ if (rawInput) {
 }
 
 const rawWorktreePath =
-  (typeof payload.worktree_path === 'string' && payload.worktree_path.trim()) ||
-  (typeof payload.worktreePath === 'string' && payload.worktreePath.trim()) ||
-  (typeof payload.path === 'string' && payload.path.trim()) ||
+  (typeof payload.worktree_path === 'string' && payload.worktree_path) ||
+  (typeof payload.worktreePath === 'string' && payload.worktreePath) ||
+  (typeof payload.path === 'string' && payload.path) ||
   '';
 
-if (!rawWorktreePath) {
+if (!rawWorktreePath.trim() || rawWorktreePath.includes('\0')) {
   process.stderr.write('worktree-remove: missing "worktree_path" in stdin JSON\n');
   process.exit(2);
 }
@@ -160,7 +161,7 @@ if (nestedDescendants.length > 0) {
 
 if (!mainRepoRoot) {
   // In a bare repo with a single worktree, commonAbs itself is the bare git directory.
-  mainRepoRoot = path.resolve(probeCwd, commonDirRes.stdout.trim());
+  mainRepoRoot = path.resolve(probeCwd, commonDirRes.stdout.replace(/\n$/, ''));
 }
 
 if (!matchedBranch && fs.existsSync(targetPath)) {
@@ -170,6 +171,8 @@ if (!matchedBranch && fs.existsSync(targetPath)) {
   }
 }
 
+if (!canRemoveCheckout(targetPath)) process.exit(1);
+
 const removeStatus = runGitToStderr(['worktree', 'remove', targetPath], mainRepoRoot);
 if (removeStatus !== 0) {
   process.stderr.write(
@@ -177,8 +180,6 @@ if (removeStatus !== 0) {
   );
   process.exit(removeStatus);
 }
-
-runGitToStderr(['worktree', 'prune'], mainRepoRoot);
 
 if (matchedBranch && matchedBranch.startsWith('wt/')) {
   const delRes = runGit(['branch', '-d', matchedBranch], mainRepoRoot);
