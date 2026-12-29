@@ -166,11 +166,14 @@ Add to `.claude/settings.json` (use absolute paths to the wrapper scripts):
 }
 ```
 
+Keep the hook directory together. Both Bash entry points call the adjacent Node scripts, which import `worktree-safety.mjs`. The hooks require Node.js 20 or newer.
+
 Hook behavior and platform notes:
 
 - `worktree-create` resolves a clean base ref (`WT_GUARD_BASE` -> `origin/<default>` -> `main` -> `master` -> `HEAD`), refuses to overwrite existing `wt/<slug>` branches, safely copies gitignored regular files listed in `.worktreeinclude` (skipping dangling source symlinks/FIFOs; rolling back the new worktree and branch on copy failure) before running `npx --yes wt-guard@${WT_GUARD_VERSION:-0.1.5} check --base <baseRef>` to `stderr`, verifies registration, and prints only the created worktree path on `stdout`.
-- Copied `.env` files are checked across active non-base worktrees; collisions with the base worktree (such as `main`'s `.env`) are excluded from default active-worktree discovery. Because the `WorktreeCreate` hook builds its own `wt-guard check --base <baseRef>` arguments and does not accept `--branches`, run `npx --yes wt-guard check --branches ...` manually when you want to include the base worktree. Set `WT_GUARD_STRICT=1` to roll back both the worktree and `wt/<slug>` branch on collisions or warnings, or `WT_GUARD_NO_TSC=1` for faster creation checks.
-- `worktree-remove` refuses to remove worktrees with nested descendant worktrees or uncommitted changes, prunes metadata, and deletes merged `wt/*` branches via `git branch -d` (preserving unmerged branches with a `stderr` note). Note that `git worktree remove` deletes gitignored files inside the removed worktree (including copied `.env` or local config from `.worktreeinclude`); preserve any ignored files you need before removal.
+- Database collision checks compare matching `DATABASE_URL`, `POSTGRES_URL`, `REDIS_URL`, or `PGHOST` and `PGDATABASE` settings across active non-base worktrees. Other keys such as `MYSQL_URL` are ignored. To include the base, run `npx --yes wt-guard check --branches ...` manually.
+- Set `WT_GUARD_STRICT=1` to reject a checkout on warnings or `WT_GUARD_NO_TSC=1` to skip the TypeScript check. Rollback leaves the checkout in place if ownership has changed, a nested Git checkout is found, or Git refuses a safe removal. Inspect any retained worktree before retrying.
+- `WorktreeRemove` refuses dirty or nested checkouts and uses `git branch -d` for merged `wt/*` branches. When the chosen base is a branch, the creation hook configures it as the upstream for this check. Back up ignored files before removal. Git deletes them, including copies made by `.worktreeinclude`.
 - On Windows, prefer `.mjs` over `.sh`: PowerShell/cmd do not run `.sh` scripts natively, and Git Bash path conversion (`/c/...` vs `C:/...`) can vary across hook runners.
 
 ## Agent Skill

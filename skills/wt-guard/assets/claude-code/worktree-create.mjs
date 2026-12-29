@@ -6,7 +6,7 @@
  *   - Reads JSON on stdin (expects at least `name`; uses `cwd` or process.cwd()).
  *   - Resolves base ref (WT_GUARD_BASE -> origin/<default> -> main -> master -> HEAD).
  *   - Refuses to overwrite an existing `wt/<slug>` branch.
- *   - Creates the git worktree via `git worktree add -b wt/<slug> <path> <baseRef>`
+ *   - Claims the new branch before attaching the worktree
  *     (cleaning up any orphan branch ref if `git worktree add` fails).
  *   - Safely copies gitignored regular files matching `.worktreeinclude` using non-blocking
  *     source opens, exclusive destination opens, and symlink/parent-dir checks (rolling back
@@ -23,6 +23,8 @@
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { canRemoveCheckout } from './worktree-safety.mjs';
 import path from 'node:path';
 
 const DEFAULT_WT_GUARD_VERSION = '0.1.5';
@@ -100,11 +102,6 @@ function resolveBaseRef(repoRoot) {
   const originHead = runGit(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], repoRoot);
   if (originHead.status === 0) {
     const target = originHead.stdout.trim();
-    const remoteRef = target.startsWith('refs/remotes/')
-      ? target.slice('refs/remotes/'.length)
-      : target;
-    // Prefer verified remote target (e.g. origin/main) over a potentially behind local branch.
-    if (refExists(repoRoot, remoteRef)) return remoteRef;
     if (refExists(repoRoot, target)) return target;
   }
 
@@ -119,7 +116,7 @@ function resolveBaseRef(repoRoot) {
 
 function listRegisteredWorktrees(repoRoot) {
   const res = runGit(['worktree', 'list', '--porcelain', '-z'], repoRoot);
-  if (res.status !== 0) return [];
+  if (res.status !== 0) throw new Error("Could not verify Git worktree registrations");
   const entries = [];
   for (const block of res.stdout.split('\0\0')) {
     if (!block) continue;
@@ -398,10 +395,22 @@ function resolveGuardInvocation(wtGuardVersion, checkArgs) {
   };
 }
 
-function rollbackCreatedWorktree(repoRoot, worktreePath, branchName) {
-  runToStderr('git', ['worktree', 'remove', '--force', worktreePath], repoRoot);
-  runToStderr('git', ['worktree', 'prune'], repoRoot);
-  runToStderr('git', ['branch', '-D', branchName], repoRoot);
+function releaseBranch() {
+  if (findAttachedWorktreeForBranch(repoRoot, branchName)) return;
+  // Compare-and-delete only the tip we created. Never discard a later commit.
+  runToStderr('git', ['update-ref', '-d', branchRef, baseOid], repoRoot);
+}
+
+function stillOwned() {
+  return fs.existsSync(ownerFile) &&
+    isWorktreeRegisteredOnBranch(repoRoot, worktreePath, branchName);
+}
+
+function rollbackCreatedWorktree() {
+  if (!stillOwned() || !canRemoveCheckout(worktreePath) || !stillOwned()) return;
+  if (runToStderr('git', ['worktree', 'remove', worktreePath], repoRoot) === 0) {
+    releaseBranch();
+  }
 }
 
 // Validate WT_GUARD_VERSION up front (before touching git state).
@@ -441,7 +450,7 @@ if (topLevel.status !== 0) {
   process.exit(2);
 }
 
-const repoRoot = path.resolve(topLevel.stdout.trim());
+const repoRoot = path.resolve(topLevel.stdout.replace(/\n$/, ''));
 const baseRef = resolveBaseRef(repoRoot);
 
 const checkArgs = ['check', '--base', baseRef];
@@ -479,19 +488,27 @@ if (runGit(['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], repo
 
 fs.mkdirSync(worktreeBase, { recursive: true });
 
-const addStatus = runToStderr('git', ['worktree', 'add', '-b', branchName, worktreePath, baseRef], repoRoot);
+const branchRef = `refs/heads/${branchName}`;
+const resolved = runGit(['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`], repoRoot);
+if (resolved.status !== 0) process.exit(2);
+const baseOid = resolved.stdout.trim();
+// An empty expected value makes creation atomic even if the earlier check raced.
+if (runToStderr('git', ['update-ref', branchRef, baseOid, ''], repoRoot) !== 0) {
+  process.exit(1);
+}
+const addStatus = runToStderr('git', ['worktree', 'add', worktreePath, branchName], repoRoot);
 if (addStatus !== 0) {
   process.stderr.write(`worktree-create: git worktree add failed for ${worktreePath}\n`);
-  // Clean up any orphan branch created by the failed `git worktree add -b` attempt.
-  if (
-    runGit(['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`], repoRoot).status === 0 &&
-    !findAttachedWorktreeForBranch(repoRoot, branchName)
-  ) {
-    runToStderr('git', ['worktree', 'prune'], repoRoot);
-    runToStderr('git', ['branch', '-D', branchName], repoRoot);
-  }
+  releaseBranch();
   process.exit(addStatus);
 }
+
+// Removing and re-adding the same branch at the same path replaces its private
+// Git directory. A marker there identifies this checkout without dirtying it.
+const gitDir = runGit(['rev-parse', '--absolute-git-dir'], worktreePath);
+if (gitDir.status !== 0) process.exit(1);
+const ownerFile = path.join(gitDir.stdout.replace(/\n$/, ''), `wt-guard-${randomUUID()}`);
+fs.writeFileSync(ownerFile, '', { flag: 'wx' });
 
 try {
   copyWorktreeIncludeFiles(repoRoot, worktreePath);
@@ -500,7 +517,7 @@ try {
   process.stderr.write(
     `worktree-create: .worktreeinclude copy failed (${reason}); rolling back ${worktreePath} and branch ${branchName}\n`,
   );
-  rollbackCreatedWorktree(repoRoot, worktreePath, branchName);
+  rollbackCreatedWorktree();
   process.exit(1);
 }
 
@@ -510,17 +527,29 @@ if (guardStatus !== 0 && process.env.WT_GUARD_STRICT === '1') {
   process.stderr.write(
     `worktree-create: blocked by wt-guard (exit ${guardStatus}); rolling back ${worktreePath} and branch ${branchName}\n`,
   );
-  rollbackCreatedWorktree(repoRoot, worktreePath, branchName);
+  rollbackCreatedWorktree();
   process.exit(guardStatus);
 }
 
 // Pre-publish ownership check: verify worktreePath is still registered on wt/<slug>.
-if (!isWorktreeRegisteredOnBranch(repoRoot, worktreePath, branchName)) {
+if (!stillOwned()) {
   process.stderr.write(
     `worktree-create: worktree "${worktreePath}" is no longer registered on branch "${branchName}"\n`,
   );
   process.exit(1);
 }
+
+// git branch -d compares against the upstream when one is configured. Keep
+// the chosen base even when the main checkout is on an unrelated branch.
+if (!['HEAD', branchName].includes(baseRef)) {
+  const base = runGit(['rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', baseRef], repoRoot);
+  const ref = base.stdout.trim();
+  if (base.status === 0 && /^refs\/(heads|remotes)\//.test(ref)) {
+    runToStderr('git', ['branch', `--set-upstream-to=${ref}`, branchName], repoRoot);
+  }
+}
+if (!stillOwned()) process.exit(1);
+fs.unlinkSync(ownerFile);
 
 // Claude Code WorktreeCreate contract: stdout must contain ONLY the absolute worktree path.
 process.stdout.write(`${worktreePath}\n`);

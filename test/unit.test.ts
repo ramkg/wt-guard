@@ -301,6 +301,7 @@ describe('merge-order graph determinism and SARIF 2.1.0 output', () => {
       'worktree-create.sh',
       'worktree-remove.mjs',
       'worktree-remove.sh',
+      'worktree-safety.mjs',
     ]);
 
     for (const file of exampleFiles) {
